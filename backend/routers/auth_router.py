@@ -8,7 +8,8 @@ from ..auth import verify_password, create_access_token
 
 router = APIRouter(prefix="/api", tags=["Autenticación"])
 
-@router.post("/login", response_model=Token)
+@router.post("/auth/login", response_model=Token)
+@router.post("/login", response_model=Token, include_in_schema=False)
 def login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
     user = db.query(User).filter(User.username == form_data.username).first()
     if not user or not verify_password(form_data.password, user.password_hash):

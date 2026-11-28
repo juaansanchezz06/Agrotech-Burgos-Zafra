@@ -13,6 +13,10 @@ class Token(BaseModel):
     role: str
 
 # --- Lecturas de Sensores ---
+class SensorDataIn(BaseModel):
+    value: float
+    timestamp: Optional[str] = None  # Si no se envía, el backend pone la hora UTC actual
+
 class SensorDataOut(BaseModel):
     id: int
     sensor_id: str

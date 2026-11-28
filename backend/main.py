@@ -16,5 +16,9 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+@app.get("/")
+def root():
+    return {"status": "online", "docs": "/docs"}
+
 app.include_router(auth_router.router)
 app.include_router(data_router.router)
