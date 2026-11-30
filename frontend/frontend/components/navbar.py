@@ -1,8 +1,10 @@
 import reflex as rx
 
 from .. import colores as c
+
 from ..states.app_state import AppState
 
+from .estado_alarmas import indicador_monitor_alarmas
 
 # ==================================================
 # BOTON DE NAVEGACION
@@ -181,6 +183,8 @@ def navbar():
                 ),
 
                 indicador_conexion(),
+
+                indicador_monitor_alarmas(),
 
                 rx.text(
                     AppState.usuario,

@@ -57,6 +57,11 @@ from ..services.scada_service import (
 
 from sqlalchemy.exc import SQLAlchemyError
 
+from ..services.service_status import (
+    ALARM_SERVICE,
+    obtener_estado_servicio,
+)
+
 router = APIRouter(
     prefix="/api",
     tags=["Datos Agrícolas"],
@@ -1597,3 +1602,66 @@ def acknowledge_alarm(
         db.rollback()
 
         raise
+
+# ==================================================
+# 10. ESTADO DEL SERVICIO DE ALARMAS
+# ==================================================
+
+@router.get("/services/alarms/status")
+
+def get_alarm_service_status(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+
+    try:
+
+        resultado = obtener_estado_servicio(
+            db,
+            ALARM_SERVICE,
+        )
+
+        # Los usuarios normales solamente
+        # necesitan conocer el estado operativo.
+
+        if current_user.role != "admin":
+
+            campos_permitidos = {
+
+                "service_name",
+
+                "estado_real",
+
+                "operativo",
+
+                "last_heartbeat",
+
+                "last_success",
+
+                "segundos_desde_heartbeat",
+
+                "segundos_desde_exito",
+            }
+
+            resultado = {
+
+                clave: valor
+
+                for clave, valor in resultado.items()
+
+                if clave in campos_permitidos
+            }
+
+        return resultado
+
+    except SQLAlchemyError:
+
+        db.rollback()
+
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "No se puede confirmar el estado "
+                "del servicio de alarmas"
+            ),
+        )

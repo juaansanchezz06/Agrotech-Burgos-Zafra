@@ -28,7 +28,15 @@ FRONTEND_PORT = 3000
 
 HEALTH_URL = f"http://{HOST}:{API_PORT}/health"
 
+FRONTEND_URL = f"http://{HOST}:{FRONTEND_PORT}"
+
 STARTUP_TIMEOUT = 60
+
+FRONTEND_STARTUP_TIMEOUT = 180
+
+SHUTDOWN_TIMEOUT = 10
+
+SUPERVISION_INTERVAL = 1
 
 
 # ==================================================
@@ -38,8 +46,17 @@ STARTUP_TIMEOUT = 60
 def check_project():
 
     required_files = [
+
         BASE_DIR / "backend" / "main.py",
+
+        BASE_DIR / "backend" / "services"
+        / "alarm_service.py",
+
+        BASE_DIR / "backend" / "services"
+        / "alarm_worker.py",
+
         BASE_DIR / ".env",
+
         FRONTEND_DIR / "rxconfig.py",
     ]
 
@@ -60,13 +77,18 @@ def check_port(port):
     ) as sock:
 
         try:
+
             sock.bind((HOST, port))
 
         except OSError:
 
             raise RuntimeError(
+
                 f"El puerto {port} no está disponible. "
-                "Comprueba si ya existe un servidor ejecutándose."
+
+                "Comprueba si ya existe un "
+                "servidor ejecutándose."
+
             ) from None
 
 
@@ -77,7 +99,9 @@ def check_port(port):
 def start_process(command, directory):
 
     options = {
+
         "cwd": str(directory),
+
         "shell": False,
     }
 
@@ -98,25 +122,55 @@ def start_process(command, directory):
 
 
 # ==================================================
-# COMPROBAR DISPONIBILIDAD DE FASTAPI
+# COMPROBAR ESTADO DE LOS PROCESOS
 # ==================================================
 
-def wait_for_backend(process):
+def check_process(process, name):
 
-    deadline = time.monotonic() + STARTUP_TIMEOUT
+    if process is None:
+
+        raise RuntimeError(
+            f"El proceso {name} no se ha iniciado."
+        )
+
+    return_code = process.poll()
+
+    if return_code is not None:
+
+        raise RuntimeError(
+
+            f"El proceso {name} se ha detenido. "
+
+            f"Código de salida: {return_code}"
+        )
+
+
+# ==================================================
+# COMPROBAR DISPONIBILIDAD HTTP
+# ==================================================
+
+def wait_for_http(
+    url,
+    processes,
+    timeout,
+    name,
+):
+
+    deadline = time.monotonic() + timeout
 
     while time.monotonic() < deadline:
 
-        if process.poll() is not None:
+        for process, process_name in processes:
 
-            raise RuntimeError(
-                "FastAPI se ha detenido durante el arranque."
+            check_process(
+                process,
+                process_name,
             )
 
         try:
 
             with urlopen(
-                HEALTH_URL,
+                url,
                 timeout=2,
             ) as response:
 
@@ -124,14 +178,159 @@ def wait_for_backend(process):
                     return
 
         except OSError:
+
             pass
 
         time.sleep(1)
 
     raise RuntimeError(
-        "FastAPI no ha respondido dentro "
+
+        f"{name} no ha respondido dentro "
+
         "del tiempo de espera establecido."
     )
+
+
+# ==================================================
+# COMPROBAR DISPONIBILIDAD DE FASTAPI
+# ==================================================
+
+def wait_for_backend(process):
+
+    wait_for_http(
+
+        url=HEALTH_URL,
+
+        processes=[
+            (process, "FastAPI"),
+        ],
+
+        timeout=STARTUP_TIMEOUT,
+
+        name="FastAPI",
+    )
+
+
+# ==================================================
+# COMPROBAR DISPONIBILIDAD DE REFLEX
+# ==================================================
+
+def wait_for_frontend(
+    frontend_process,
+    backend_process,
+    alarm_process,
+):
+
+    wait_for_http(
+
+        url=FRONTEND_URL,
+
+        processes=[
+
+            (frontend_process, "Reflex"),
+
+            (backend_process, "FastAPI"),
+
+            (alarm_process, "Alarm Worker"),
+        ],
+
+        timeout=FRONTEND_STARTUP_TIMEOUT,
+
+        name="Reflex",
+    )
+
+
+# ==================================================
+# DETENER PROCESOS EN WINDOWS
+# ==================================================
+
+def stop_windows_process(process):
+
+    if process.poll() is not None:
+        return
+
+    try:
+
+        process.send_signal(
+            signal.CTRL_BREAK_EVENT
+        )
+
+        process.wait(
+            timeout=SHUTDOWN_TIMEOUT
+        )
+
+    except (
+        OSError,
+        subprocess.TimeoutExpired,
+    ):
+
+        subprocess.run(
+
+            [
+                "taskkill",
+
+                "/PID",
+
+                str(process.pid),
+
+                "/T",
+
+                "/F",
+            ],
+
+            stdout=subprocess.DEVNULL,
+
+            stderr=subprocess.DEVNULL,
+
+            check=False,
+        )
+
+        try:
+
+            process.wait(timeout=5)
+
+        except subprocess.TimeoutExpired:
+
+            process.kill()
+
+            process.wait(timeout=5)
+
+
+# ==================================================
+# DETENER PROCESOS EN LINUX / MACOS
+# ==================================================
+
+def stop_unix_process(process):
+
+    try:
+
+        os.killpg(
+            process.pid,
+            signal.SIGTERM,
+        )
+
+        process.wait(
+            timeout=SHUTDOWN_TIMEOUT
+        )
+
+    except ProcessLookupError:
+
+        pass
+
+    except subprocess.TimeoutExpired:
+
+        try:
+
+            os.killpg(
+                process.pid,
+                signal.SIGKILL,
+            )
+
+            process.wait(timeout=5)
+
+        except ProcessLookupError:
+
+            pass
 
 
 # ==================================================
@@ -145,61 +344,59 @@ def stop_process(process, name):
 
     print(f"Deteniendo {name}...")
 
-    if os.name == "nt":
+    try:
 
-        if process.poll() is None:
+        if os.name == "nt":
 
-            try:
+            stop_windows_process(process)
 
-                process.send_signal(
-                    signal.CTRL_BREAK_EVENT
-                )
+        else:
 
-                process.wait(timeout=10)
+            stop_unix_process(process)
 
-            except (
-                OSError,
-                subprocess.TimeoutExpired,
-            ):
+        print(f"{name}: proceso principal detenido.")
 
-                subprocess.run(
-                    [
-                        "taskkill",
-                        "/PID",
-                        str(process.pid),
-                        "/T",
-                        "/F",
-                    ],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    check=False,
-                )
+    except Exception as error:
 
-    else:
+        print(
+
+            f"AVISO: No se ha podido confirmar "
+            f"el cierre de {name}: {error}"
+        )
+
+
+# ==================================================
+# COMPROBAR PUERTOS AL FINALIZAR
+# ==================================================
+
+def check_shutdown_ports():
+
+    print("\nComprobando puertos...")
+
+    for port in (
+
+        API_PORT,
+
+        REFLEX_BACKEND_PORT,
+
+        FRONTEND_PORT,
+    ):
 
         try:
 
-            os.killpg(
-                process.pid,
-                signal.SIGTERM,
+            check_port(port)
+
+            print(
+                f"Puerto {port}: disponible."
             )
 
-            process.wait(timeout=10)
+        except RuntimeError:
 
-        except ProcessLookupError:
-            pass
+            print(
 
-        except subprocess.TimeoutExpired:
-
-            try:
-
-                os.killpg(
-                    process.pid,
-                    signal.SIGKILL,
-                )
-
-            except ProcessLookupError:
-                pass
+                f"AVISO: Puerto {port} "
+                "todavía no disponible."
+            )
 
 
 # ==================================================
@@ -209,47 +406,75 @@ def stop_process(process, name):
 def main():
 
     backend_process = None
+
     frontend_process = None
+
+    alarm_process = None
 
     exit_code = 0
 
     print("=" * 60)
+
     print("AGROTECH - POKER 5")
+
     print("Sistema de monitorización agrícola")
+
     print("=" * 60)
 
     print(f"Python: {PYTHON}")
+
     print("Entorno: desarrollo local")
+
+    print("Servicios: FastAPI, Reflex y Alarm Worker")
+
     print("Pulsa Ctrl + C para detener los servicios.")
 
     try:
 
+        # ------------------------------------------
+        # COMPROBACIONES PREVIAS
+        # ------------------------------------------
+
+        print("\n[1/6] Comprobando proyecto...")
+
         check_project()
 
         for port in (
+
             API_PORT,
+
             REFLEX_BACKEND_PORT,
+
             FRONTEND_PORT,
         ):
 
             check_port(port)
 
+        print("Archivos y puertos comprobados.")
+
         # ------------------------------------------
         # ARRANCAR FASTAPI
         # ------------------------------------------
 
-        print("\n[1/3] Iniciando FastAPI...")
+        print("\n[2/6] Iniciando FastAPI...")
 
         backend_process = start_process(
 
             [
                 PYTHON,
+
                 "-m",
+
                 "uvicorn",
+
                 "backend.main:app",
+
                 "--host",
+
                 HOST,
+
                 "--port",
+
                 str(API_PORT),
             ],
 
@@ -260,7 +485,10 @@ def main():
         # COMPROBAR FASTAPI
         # ------------------------------------------
 
-        print("[2/3] Comprobando disponibilidad...")
+        print(
+            "\n[3/6] Comprobando disponibilidad "
+            "de FastAPI..."
+        )
 
         wait_for_backend(
             backend_process
@@ -269,35 +497,104 @@ def main():
         print("FastAPI disponible.")
 
         # ------------------------------------------
+        # ARRANCAR SERVICIO DE ALARMAS
+        # ------------------------------------------
+
+        print(
+            "\n[4/6] Iniciando servicio de alarmas..."
+        )
+
+        alarm_process = start_process(
+
+            [
+                PYTHON,
+
+                "-m",
+
+                "backend.services.alarm_worker",
+            ],
+
+            BASE_DIR,
+        )
+
+        # Comprobar que no finaliza inmediatamente.
+
+        time.sleep(2)
+
+        check_process(
+            alarm_process,
+            "Alarm Worker",
+        )
+
+        print("Proceso Alarm Worker iniciado.")
+
+        # ------------------------------------------
         # ARRANCAR REFLEX
         # ------------------------------------------
 
-        print("[3/3] Iniciando Reflex...")
+        print("\n[5/6] Iniciando Reflex...")
 
         frontend_process = start_process(
 
             [
                 PYTHON,
+
                 "-m",
+
                 "reflex",
+
                 "run",
+
                 "--env",
+
                 "dev",
+
                 "--backend-host",
+
                 HOST,
+
                 "--backend-port",
+
                 str(REFLEX_BACKEND_PORT),
+
                 "--frontend-port",
+
                 str(FRONTEND_PORT),
             ],
 
             FRONTEND_DIR,
         )
 
-        print("\nDirecciones de la aplicación:")
+        # ------------------------------------------
+        # COMPROBAR DISPONIBILIDAD DE REFLEX
+        # ------------------------------------------
 
         print(
-            f"Frontend: http://{HOST}:{FRONTEND_PORT}"
+            "\n[6/6] Comprobando disponibilidad "
+            "del frontend..."
+        )
+
+        wait_for_frontend(
+
+            frontend_process,
+
+            backend_process,
+
+            alarm_process,
+        )
+
+        # ------------------------------------------
+        # INFORMACION DEL SISTEMA
+        # ------------------------------------------
+
+        print("\n" + "=" * 60)
+
+        print("AGROTECH - SERVICIOS INICIADOS")
+
+        print("=" * 60)
+
+        print(
+            f"Frontend: {FRONTEND_URL}"
         )
 
         print(
@@ -308,25 +605,65 @@ def main():
             f"Reflex:   http://{HOST}:{REFLEX_BACKEND_PORT}"
         )
 
+        print("\nProcesos en ejecución:")
+
+        print(
+            f"FastAPI PID:      {backend_process.pid}"
+        )
+
+        print(
+            f"Reflex PID:       {frontend_process.pid}"
+        )
+
+        print(
+            f"Alarm Worker PID: {alarm_process.pid}"
+        )
+
+        print(
+            "\nServicio de alarmas: "
+            "proceso en ejecución."
+        )
+
+        print(
+            "Evaluación de sensores cada 5 segundos."
+        )
+
+        print(
+            "\nPulsa Ctrl + C para cerrar Agrotech."
+        )
+
+        print("=" * 60)
+
         # ------------------------------------------
         # SUPERVISION DE PROCESOS
         # ------------------------------------------
 
         while True:
 
-            if backend_process.poll() is not None:
+            check_process(
 
-                raise RuntimeError(
-                    "El proceso FastAPI se ha detenido."
-                )
+                backend_process,
 
-            if frontend_process.poll() is not None:
+                "FastAPI",
+            )
 
-                raise RuntimeError(
-                    "El proceso Reflex se ha detenido."
-                )
+            check_process(
 
-            time.sleep(1)
+                frontend_process,
+
+                "Reflex",
+            )
+
+            check_process(
+
+                alarm_process,
+
+                "Alarm Worker",
+            )
+
+            time.sleep(
+                SUPERVISION_INTERVAL
+            )
 
     except KeyboardInterrupt:
 
@@ -340,17 +677,38 @@ def main():
 
     finally:
 
+        print("\nDeteniendo servicios...")
+
+        # Detener primero la interfaz.
+
         stop_process(
+
             frontend_process,
+
             "Reflex",
         )
 
+        # Detener el servicio de alarmas.
+
         stop_process(
+
+            alarm_process,
+
+            "Alarm Worker",
+        )
+
+        # Finalmente detener FastAPI.
+
+        stop_process(
+
             backend_process,
+
             "FastAPI",
         )
 
-        print("Proceso de cierre finalizado.")
+        check_shutdown_ports()
+
+        print("\nProceso de cierre finalizado.")
 
     return exit_code
 

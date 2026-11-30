@@ -106,6 +106,26 @@ class AppState(rx.State):
 
     rearme_fecha: str = ""
 
+    # ==============================================
+    # ALARMAS PERSISTENTES
+    # ==============================================
+
+    alarmas_activas: list[dict] = []
+
+    alarmas_resueltas: list[dict] = []
+
+    vista_alarmas: str = "activas"
+
+    error_alarmas: str = ""
+
+    mensaje_alarmas: str = ""
+
+    cargando_alarmas: bool = False
+
+    reconociendo_alarma: bool = False
+
+    alarmas_consultadas: bool = False
+
 
     # ==============================================
     # PROPIEDADES CALCULADAS
@@ -367,6 +387,26 @@ class AppState(rx.State):
         self.error_umbrales = ""
         
         self.guardando_umbrales = False
+
+        self.alarmas_activas = []
+        
+        self.alarmas_resueltas = []
+        
+        self.vista_alarmas = "activas"
+        
+        self.error_alarmas = ""
+        
+        self.mensaje_alarmas = ""
+        
+        self.cargando_alarmas = False
+        
+        self.reconociendo_alarma = False
+        
+        self.alarmas_consultadas = False
+
+        self.servicio_alarmas = {}
+
+        self.servicio_alarmas_consultado = False
 
 
     def _sesion_valida(self) -> bool:
@@ -740,16 +780,30 @@ class AppState(rx.State):
     # ACTUALIZACION AUTOMATICA
     # ==============================================
 
+    
     @rx.event
     async def actualizacion_automatica(
         self,
         _marca_temporal: str,
     ):
 
-        if not self.autenticado:
-            return
+        if self.autenticado:
 
-        await self._actualizar_mediciones()
+            await self._actualizar_mediciones()
+
+            if not self.autenticado:
+                return
+
+            await self._cargar_estado_servicio_alarmas()
+
+            if (
+                self.autenticado
+                and self.pantalla == "alarmas"
+                and not self.reconociendo_alarma
+            ):
+
+                await self._cargar_alarmas_persistentes()
+
 
 
     # ==============================================
@@ -1092,6 +1146,10 @@ class AppState(rx.State):
                 )
 
                 await self._cargar_dashboard()
+                
+                if self.autenticado:
+
+                    await self._cargar_estado_servicio_alarmas()
 
                 return
 
@@ -2347,12 +2405,24 @@ class AppState(rx.State):
     # ==============================================
 
     @rx.event
-    def ir_alarmas(self):
+    async def ir_alarmas(self):
 
         if not self._sesion_valida():
             return
 
         self.pantalla = "alarmas"
+
+        self.vista_alarmas = "activas"
+
+        self.mensaje_alarmas = ""
+
+        self.error_alarmas = ""
+
+        self.alarmas_consultadas = False
+
+        yield
+
+        await self._cargar_alarmas_persistentes()
 
 
     # ==============================================
@@ -2500,3 +2570,828 @@ class AppState(rx.State):
         )
 
         return resultado
+
+
+    # ==============================================
+    # CONSULTAR ALARMAS PERSISTENTES
+    # ==============================================
+
+    async def _cargar_alarmas_persistentes(self):
+
+        if not self._sesion_valida():
+            return
+
+        if self.cargando_alarmas:
+            return
+
+        self.cargando_alarmas = True
+
+        self.error_alarmas = ""
+
+        try:
+
+            async with httpx.AsyncClient(
+                timeout=REQUEST_TIMEOUT,
+                follow_redirects=False,
+                trust_env=False,
+            ) as client:
+
+                respuesta_activas = await client.get(
+                    f"{API_URL}/alarms",
+                    headers=self._headers(),
+                    params={
+                        "estado": "activas",
+                        "limit": 500,
+                    },
+                )
+
+                respuesta_resueltas = await client.get(
+                    f"{API_URL}/alarms",
+                    headers=self._headers(),
+                    params={
+                        "estado": "resueltas",
+                        "limit": 100,
+                    },
+                )
+
+            if (
+                respuesta_activas.status_code == 401
+                or respuesta_resueltas.status_code == 401
+            ):
+
+                self._limpiar_sesion()
+
+                self.error_login = (
+                    "Tu sesión ha caducado."
+                )
+
+                return
+
+            if (
+                respuesta_activas.status_code != 200
+                or respuesta_resueltas.status_code != 200
+            ):
+
+                self.alarmas_consultadas = False
+
+                self.error_alarmas = (
+                    "No se han podido recuperar "
+                    "las alarmas almacenadas."
+                )
+
+                return
+
+            activas = respuesta_activas.json()
+
+            resueltas = respuesta_resueltas.json()
+
+            if (
+                not isinstance(activas, list)
+                or not isinstance(resueltas, list)
+            ):
+
+                raise ValueError(
+                    "Respuesta de alarmas incorrecta"
+                )
+
+            self.alarmas_activas = activas
+
+            self.alarmas_resueltas = resueltas
+
+            self.alarmas_consultadas = True
+
+        except (
+            httpx.HTTPError,
+            ValueError,
+            TypeError,
+            AttributeError,
+        ):
+
+            self.alarmas_consultadas = False
+
+            self.error_alarmas = (
+                "Error de comunicación con "
+                "el servicio de alarmas."
+            )
+
+        finally:
+
+            self.cargando_alarmas = False
+
+
+    # ==============================================
+    # ACTUALIZACION MANUAL
+    # ==============================================
+
+    @rx.event
+    async def actualizar_alarmas(self):
+
+        await self._actualizar_mediciones()
+
+        if not self.autenticado:
+            return
+
+        await self._cargar_estado_servicio_alarmas()
+
+        if self.autenticado:
+
+            await self._cargar_alarmas_persistentes()
+
+
+    # ==============================================
+    # CAMBIAR ENTRE ACTIVAS E HISTORICO
+    # ==============================================
+
+    @rx.event
+    def mostrar_alarmas_activas(self):
+
+        self.vista_alarmas = "activas"
+
+        self.mensaje_alarmas = ""
+
+
+    @rx.event
+    def mostrar_alarmas_historico(self):
+
+        self.vista_alarmas = "historico"
+
+        self.mensaje_alarmas = ""
+
+
+    # ==============================================
+    # CONTADORES PERSISTENTES
+    # ==============================================
+
+    @rx.var
+    def total_alarmas_persistentes(self) -> int:
+
+        return len(self.alarmas_activas)
+
+
+    @rx.var
+    def total_alarmas_sin_reconocer(self) -> int:
+
+        return sum(
+            1
+            for alarma in self.alarmas_activas
+            if alarma.get("status") == "active"
+        )
+
+
+    @rx.var
+    def total_alarmas_reconocidas(self) -> int:
+
+        return sum(
+            1
+            for alarma in self.alarmas_activas
+            if alarma.get("status") == "acknowledged"
+        )
+
+
+    @rx.var
+    def total_alarmas_resueltas(self) -> int:
+
+        return len(self.alarmas_resueltas)
+
+
+    # ==============================================
+    # FORMATEAR FECHAS
+    # ==============================================
+
+    def _fecha_alarma(self, valor):
+
+        if not valor:
+            return "—"
+
+        return str(valor).replace("T", " ", 1)
+
+
+    # ==============================================
+    # CALCULAR DURACION DE UNA ALARMA
+    # ==============================================
+
+    def _duracion_alarma(self, alarma):
+
+        inicio = alarma.get("opened_at")
+
+        fin = alarma.get("resolved_at")
+
+        if not inicio or not fin:
+            return "—"
+
+        try:
+
+            fecha_inicio = datetime.fromisoformat(
+                str(inicio).replace("Z", "+00:00")
+            )
+
+            fecha_fin = datetime.fromisoformat(
+                str(fin).replace("Z", "+00:00")
+            )
+
+            segundos = max(
+                0,
+                int(
+                    (
+                        fecha_fin - fecha_inicio
+                    ).total_seconds()
+                ),
+            )
+
+            dias, segundos = divmod(
+                segundos,
+                86400,
+            )
+
+            horas, segundos = divmod(
+                segundos,
+                3600,
+            )
+
+            minutos, segundos = divmod(
+                segundos,
+                60,
+            )
+
+            partes = []
+
+            if dias:
+                partes.append(f"{dias} d")
+
+            if horas:
+                partes.append(f"{horas} h")
+
+            if minutos:
+                partes.append(f"{minutos} min")
+
+            partes.append(f"{segundos} s")
+
+            return " ".join(partes)
+
+        except (ValueError, TypeError):
+
+            return "—"
+
+
+    # ==============================================
+    # PREPARAR DATOS PARA LA INTERFAZ
+    # ==============================================
+
+    def _preparar_alarma_persistente(self, alarma):
+
+        nombres = {
+            "humedad": "HUMEDAD",
+            "temperatura": "TEMPERATURA",
+            "viento": "VELOCIDAD DEL VIENTO",
+            "luz": "RADIACIÓN SOLAR",
+            "altura": "NIVEL DEL DEPÓSITO",
+        }
+
+        motivos = {
+            "VALUE_NORMALIZED": (
+                "Medición dentro de los límites"
+            ),
+            "THRESHOLD_CHANGED": (
+                "Modificación del umbral"
+            ),
+            "THRESHOLD_DISABLED": (
+                "Umbral desactivado"
+            ),
+        }
+
+        tipo = str(
+            alarma.get("sensor_type")
+            or "sensor"
+        )
+
+        nombre = nombres.get(
+            tipo,
+            tipo.upper(),
+        )
+
+        alta = alarma.get("level") == "high"
+
+        estado = alarma.get("status")
+
+        reconocida = bool(
+            alarma.get("acknowledged_at")
+        )
+
+        resuelta = estado == "resolved"
+
+        unidad = str(
+            alarma.get("unit") or ""
+        )
+
+        parcela = alarma.get("parcel_id")
+
+        nombre_parcela = str(
+            alarma.get("parcel_name") or ""
+        )
+
+        if parcela == 4 or (
+            nombre_parcela.upper() == "EXTERIOR"
+        ):
+
+            ubicacion = "EXTERIOR"
+
+        elif parcela is not None:
+
+            ubicacion = f"FINCA {parcela}"
+
+        else:
+
+            ubicacion = (
+                nombre_parcela
+                or "SIN UBICACIÓN"
+            )
+
+        valor_inicial = self._formatear_valor(
+            alarma.get("initial_value")
+        )
+
+        ultimo_valor = self._formatear_valor(
+            alarma.get("last_value")
+        )
+
+        umbral_inicial = self._formatear_valor(
+            alarma.get("threshold")
+        )
+
+        ultimo_umbral = self._formatear_valor(
+            alarma.get("last_threshold")
+        )
+
+        usuario = str(
+            alarma.get("acknowledged_username")
+            or "—"
+        )
+
+        return {
+
+            "id": int(alarma["id"]),
+
+            "ubicacion": ubicacion,
+
+            "sensor_id": str(
+                alarma.get("sensor_id") or ""
+            ),
+
+            "titulo": (
+                f"{nombre} - VALOR ALTO"
+                if alta
+                else f"{nombre} - VALOR BAJO"
+            ),
+
+            "alta": alta,
+
+            "reconocida": reconocida,
+
+            "resuelta": resuelta,
+
+            "estado": (
+                "RESUELTA"
+                if resuelta
+                else (
+                    "RECONOCIDA"
+                    if reconocida
+                    else "SIN RECONOCER"
+                )
+            ),
+
+            "valor_inicial": (
+                f"{valor_inicial} {unidad}"
+            ),
+
+            "ultimo_valor": (
+                f"{ultimo_valor} {unidad}"
+            ),
+
+            "umbral_inicial": (
+                f"{umbral_inicial} {unidad}"
+            ),
+
+            "ultimo_umbral": (
+                f"{ultimo_umbral} {unidad}"
+            ),
+
+            "fecha_medicion": self._fecha_alarma(
+                alarma.get(
+                    "last_measurement_timestamp"
+                )
+            ),
+
+            "fecha_apertura": self._fecha_alarma(
+                alarma.get("opened_at")
+            ),
+
+            "fecha_reconocimiento": (
+                self._fecha_alarma(
+                    alarma.get("acknowledged_at")
+                )
+            ),
+
+            "usuario_reconocimiento": usuario,
+
+            "fecha_resolucion": (
+                self._fecha_alarma(
+                    alarma.get("resolved_at")
+                )
+            ),
+
+            "motivo_resolucion": motivos.get(
+                alarma.get("resolution_reason"),
+                "—",
+            ),
+
+            "duracion": self._duracion_alarma(
+                alarma
+            ),
+        }
+
+
+    @rx.var
+    def alarmas_activas_visualizacion(self) -> list[dict]:
+
+        return [
+            self._preparar_alarma_persistente(alarma)
+            for alarma in self.alarmas_activas
+        ]
+
+
+    @rx.var
+    def alarmas_historico_visualizacion(self) -> list[dict]:
+
+        return [
+            self._preparar_alarma_persistente(alarma)
+            for alarma in self.alarmas_resueltas
+        ]
+
+
+    # ==============================================
+    # RECONOCER ALARMA
+    # ==============================================
+
+    @rx.event
+    async def reconocer_alarma(self, alarma_id: int):
+
+        self.error_alarmas = ""
+
+        self.mensaje_alarmas = ""
+
+        if not self._sesion_valida():
+            return
+
+        if not self.es_admin:
+            return
+
+        if not self.conectado:
+            return
+
+        if self.reconociendo_alarma:
+            return
+
+        if not any(
+            alarma.get("id") == alarma_id
+            and alarma.get("status") == "active"
+            for alarma in self.alarmas_activas
+        ):
+
+            self.error_alarmas = (
+                "La alarma ya no está disponible "
+                "para su reconocimiento."
+            )
+
+            return
+
+        self.reconociendo_alarma = True
+
+        yield
+
+        try:
+
+            async with httpx.AsyncClient(
+                timeout=REQUEST_TIMEOUT,
+                follow_redirects=False,
+                trust_env=False,
+            ) as client:
+
+                response = await client.post(
+
+                    f"{API_URL}/alarms/"
+                    f"{alarma_id}/acknowledge",
+
+                    headers=self._headers(),
+                )
+
+            if response.status_code == 401:
+
+                self._limpiar_sesion()
+
+                self.error_login = (
+                    "Tu sesión ha caducado."
+                )
+
+                return
+
+            if response.status_code == 403:
+
+                self.error_alarmas = (
+                    "No tienes permisos para "
+                    "reconocer alarmas."
+                )
+
+                return
+
+            if response.status_code in (404, 409):
+
+                await self._cargar_alarmas_persistentes()
+
+                self.error_alarmas = (
+                    "La alarma ya no está disponible "
+                    "o ha sido resuelta."
+                )
+
+                return
+
+            if response.status_code != 200:
+
+                self.error_alarmas = (
+                    "No se ha podido reconocer "
+                    "la alarma."
+                )
+
+                return
+
+            await self._cargar_alarmas_persistentes()
+
+            if not self.autenticado:
+                return
+
+            if self.alarmas_consultadas:
+
+                self.mensaje_alarmas = (
+                    "Alarma reconocida correctamente."
+                )
+
+            else:
+
+                self.error_alarmas = (
+                    "El reconocimiento se ha guardado, "
+                    "pero no se ha podido actualizar "
+                    "el listado."
+                )
+
+        except (
+            httpx.HTTPError,
+            ValueError,
+            TypeError,
+        ):
+
+            self.error_alarmas = (
+                "Error de comunicación. "
+                "No se ha podido confirmar "
+                "el reconocimiento."
+            )
+
+        finally:
+
+            self.reconociendo_alarma = False
+
+    # ==============================================
+    # ESTADO DEL SERVICIO DE ALARMAS
+    # ==============================================
+
+    servicio_alarmas: dict = {}
+
+    servicio_alarmas_consultado: bool = False
+
+
+    # ==============================================
+    # CONSULTAR ESTADO DEL SERVICIO DE ALARMAS
+    # ==============================================
+
+    async def _cargar_estado_servicio_alarmas(self):
+
+        if not self._sesion_valida():
+            return
+
+        if not self.conectado:
+
+            self.servicio_alarmas = {}
+
+            self.servicio_alarmas_consultado = False
+
+            return
+
+        try:
+
+            async with httpx.AsyncClient(
+                timeout=REQUEST_TIMEOUT,
+                follow_redirects=False,
+                trust_env=False,
+            ) as client:
+
+                response = await client.get(
+
+                    f"{API_URL}/services/alarms/status",
+
+                    headers=self._headers(),
+                )
+
+            if response.status_code == 401:
+
+                self._limpiar_sesion()
+
+                self.error_login = (
+                    "Tu sesión ha caducado."
+                )
+
+                return
+
+            if response.status_code != 200:
+
+                self.servicio_alarmas = {}
+
+                self.servicio_alarmas_consultado = False
+
+                return
+
+            resultado = response.json()
+
+            if not isinstance(resultado, dict):
+
+                raise ValueError(
+                    "Respuesta de servicio incorrecta"
+                )
+
+            self.servicio_alarmas = resultado
+
+            self.servicio_alarmas_consultado = True
+
+        except (
+            httpx.HTTPError,
+            ValueError,
+            TypeError,
+            AttributeError,
+        ):
+
+            self.servicio_alarmas = {}
+
+            self.servicio_alarmas_consultado = False
+
+
+    # ==============================================
+    # ESTADO REAL DEL MONITOR
+    # ==============================================
+
+    @rx.var
+    def estado_monitor_alarmas(self) -> str:
+
+        if not self.conectado:
+            return "unknown"
+
+        if not self.servicio_alarmas_consultado:
+            return "unknown"
+
+        return str(
+            self.servicio_alarmas.get(
+                "estado_real",
+                "unknown",
+            )
+        )
+
+
+    @rx.var
+    def monitor_alarmas_operativo(self) -> bool:
+
+        return (
+            self.estado_monitor_alarmas == "running"
+            and self.servicio_alarmas.get(
+                "operativo"
+            ) is True
+        )
+
+
+    @rx.var
+    def texto_monitor_alarmas(self) -> str:
+
+        estados = {
+
+            "running": "MONITOR OPERATIVO",
+
+            "starting": "MONITOR INICIANDO",
+
+            "error": "ERROR EN MONITOR",
+
+            "offline": "MONITOR SIN RESPUESTA",
+
+            "stopped": "MONITOR DETENIDO",
+
+            "unknown": "MONITOR DESCONOCIDO",
+        }
+
+        return estados.get(
+
+            self.estado_monitor_alarmas,
+
+            "MONITOR DESCONOCIDO",
+        )
+
+
+    @rx.var
+    def descripcion_monitor_alarmas(self) -> str:
+
+        estados = {
+
+            "running": (
+                "El servicio está evaluando "
+                "los sensores correctamente."
+            ),
+
+            "starting": (
+                "Esperando la primera evaluación."
+            ),
+
+            "error": (
+                "La última evaluación de los "
+                "sensores ha fallado."
+            ),
+
+            "offline": (
+                "No se recibe una señal reciente "
+                "del servicio de alarmas."
+            ),
+
+            "stopped": (
+                "El servicio de monitorización "
+                "está detenido."
+            ),
+
+            "unknown": (
+                "No se puede confirmar el estado "
+                "del servicio de alarmas."
+            ),
+        }
+
+        return estados.get(
+
+            self.estado_monitor_alarmas,
+
+            estados["unknown"],
+        )
+
+
+    @rx.var
+    def monitor_ultimo_heartbeat(self) -> str:
+
+        return self._fecha_alarma(
+
+            self.servicio_alarmas.get(
+                "last_heartbeat"
+            )
+        )
+
+
+    @rx.var
+    def monitor_ultimo_exito(self) -> str:
+
+        return self._fecha_alarma(
+
+            self.servicio_alarmas.get(
+                "last_success"
+            )
+        )
+
+
+    @rx.var
+    def monitor_ciclos_correctos(self) -> int:
+
+        return int(
+
+            self.servicio_alarmas.get(
+                "successful_cycles"
+            ) or 0
+        )
+
+
+    @rx.var
+    def monitor_ciclos_fallidos(self) -> int:
+
+        return int(
+
+            self.servicio_alarmas.get(
+                "failed_cycles"
+            ) or 0
+        )
+
+
+    @rx.var
+    def monitor_errores_consecutivos(self) -> int:
+
+        return int(
+
+            self.servicio_alarmas.get(
+                "consecutive_errors"
+            ) or 0
+        )
