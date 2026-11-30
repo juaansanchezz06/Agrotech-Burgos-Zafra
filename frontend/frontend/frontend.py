@@ -1,116 +1,234 @@
-# frontend/frontend/frontend.py
 import reflex as rx
-import httpx
-from .colores import *
 
-class State(rx.State):
-    current_page: str = "principal"
-    username_input: str = ""
-    password_input: str = ""
-    token: str = ""
-    error_login: str = ""
-    fincas: list[dict] = []
-    error_conexion: str = ""
+from . import colores as c
 
-    def set_username_input(self, value: str):
-        self.username_input = value
+from .states.app_state import AppState
 
-    def set_password_input(self, value: str):
-        self.password_input = value
+from .components.navbar import navbar
 
-    def login(self):
-        try:
-            response = httpx.post(
-                "http://localhost:8000/api/login",
-                data={"username": self.username_input, "password": self.password_input}
-            )
-            if response.status_code == 200:
-                data = response.json()
-                self.token = data.get("access_token", "")
-                self.error_login = ""
-                self.cargar_datos_dashboard()
-            else:
-                self.error_login = "Usuario o contraseña incorrectos"
-        except Exception:
-            self.error_login = "No se pudo conectar con el servidor backend"
+from .pages.login import login_page
 
-    def cargar_datos_dashboard(self):
-        if not self.token:
-            return
-        try:
-            headers = {"Authorization": f"Bearer {self.token}"}
-            response = httpx.get("http://localhost:8000/api/dashboard/summary", headers=headers)
-            if response.status_code == 200:
-                data = response.json()
-                self.fincas = data.get("fincas", [])
-                self.error_conexion = ""
-            else:
-                self.error_conexion = "Error al obtener los datos de la base de datos"
-        except Exception:
-            self.error_conexion = "Error de conexión con la base de datos"
+from .pages.principal import principal_page
 
-    def set_page(self, page: str):
-        self.current_page = page
+from .pages.finca import finca_page
 
-def header_component():
-    return rx.hstack(
-        rx.text("🌱 AGROTECH - Control de Temperatura", color=TEXTO_PRINCIPAL, font_weight="bold"),
-        rx.badge("CONECTADO A BD", background_color=VERDE, color="#04210F"),
-        justify="between", width="100%", padding="1em 1.5em", background_color=PANEL,
+from .pages.historicos import historicos_page
+
+from .pages.umbrales import umbrales_page
+
+from .pages.alarmas import alarmas_page
+
+# ==================================================
+# TEMPORIZADOR DE ACTUALIZACION AUTOMATICA
+# ==================================================
+
+def temporizador_sensores():
+
+    return rx.moment(
+
+        format="HH:mm:ss.SSS",
+
+        interval=5000,
+
+        on_change=AppState.actualizacion_automatica.temporal,
+
+        display="none",
     )
 
-def vista_login():
-    return rx.center(
-        rx.vstack(
-            rx.heading("Iniciar Sesión", color=TEXTO_PRINCIPAL, size="6"),
-            rx.input(
-                placeholder="Usuario", 
-                value=State.username_input, 
-                on_change=State.set_username_input,
-                background_color=HUECO_DEPOSITO, color=TEXTO_PRINCIPAL
+
+# ==================================================
+# AVISO GLOBAL DE EMERGENCIA
+# ==================================================
+
+def aviso_emergencia():
+
+    return rx.cond(
+
+        AppState.conectado
+        & AppState.emergencia_activa,
+
+        rx.box(
+
+            rx.hstack(
+
+                rx.icon(
+                    "octagon-alert",
+                    size=34,
+                    color=c.ROJO_SUAVE,
+                ),
+
+                rx.vstack(
+
+                    rx.heading(
+                        "EMERGENCIA ACTIVA",
+                        color=c.ROJO_SUAVE,
+                        font_size="24px",
+                        font_weight="700",
+                    ),
+
+                    rx.text(
+                        "Sistema simulado parado. "
+                        "Todas las válvulas cerradas. "
+                        "Es necesario realizar el rearme.",
+                        color=c.TEXTO_PRINCIPAL,
+                        font_size="16px",
+                    ),
+
+                    align="start",
+                    spacing="1",
+                ),
+
+                align="center",
+                spacing="4",
             ),
-            rx.input(
-                placeholder="Contraseña", 
-                type="password", 
-                value=State.password_input, 
-                on_change=State.set_password_input,
-                background_color=HUECO_DEPOSITO, color=TEXTO_PRINCIPAL
-            ),
-            rx.button("Entrar", on_click=State.login, background_color=VERDE, color="#04210F", width="100%"),
-            rx.cond(State.error_login != "", rx.text(State.error_login, color=ROJO), rx.fragment()),
-            spacing="3", padding="2em", background_color=PANEL, border_radius="10px", width="320px",
+
+            background=c.ROJO_OSCURO,
+            border_bottom=f"2px solid {c.ROJO}",
+            padding="14px 24px",
+            width="100%",
+            box_sizing="border-box",
+            role="alert",
         ),
-        background_color=FONDO_BASE, min_height="100vh", width="100%",
+
+        rx.fragment(),
     )
 
-def vista_principal():
+# ==================================================
+# APLICACION AUTENTICADA
+# ==================================================
+
+def dashboard():
+
     return rx.vstack(
-        header_component(),
-        rx.cond(State.error_conexion != "", rx.text(State.error_conexion, color=ROJO), rx.fragment()),
-        rx.vstack(
-            rx.heading("Fincas y Sensores en la Base de Datos", color=TEXTO_PRINCIPAL, size="5"),
-            rx.foreach(
-                State.fincas,
-                lambda finca: rx.vstack(
-                    rx.text(finca["name"], color=TEXTO_PRINCIPAL, font_weight="bold"),
-                    rx.text(f"Ubicación: {finca['location']}", color=TEXTO_SECUNDARIO),
-                    background_color=PANEL, padding="1em", border_radius="8px", width="100%",
-                )
+
+        # ACTUALIZACION AUTOMATICA CADA 5 SEGUNDOS
+
+        temporizador_sensores(),
+
+        # CABECERA Y NAVEGACION
+
+        navbar(),
+
+        aviso_emergencia(),
+
+        # CONTENIDO PRINCIPAL
+
+        
+        rx.cond(
+
+            AppState.pantalla == "alarmas",
+
+            alarmas_page(),
+
+            rx.cond(
+
+                AppState.pantalla == "umbrales",
+
+                umbrales_page(),
+
+                rx.cond(
+
+                    AppState.pantalla == "historicos",
+
+                    historicos_page(),
+
+                    rx.cond(
+
+                        AppState.pantalla == "finca",
+
+                        finca_page(),
+
+                        principal_page(),
+                    ),
+                ),
             ),
-            spacing="3", width="100%", padding="2em", max_width="600px",
         ),
-        background_color=FONDO_BASE, min_height="100vh", width="100%", align="center",
+
+
+        width="100%",
+        min_height="100vh",
+        background=c.FONDO_BASE,
+        color=c.TEXTO_PRINCIPAL,
+        font_family=c.FUENTE,
+        align="stretch",
+        spacing="0",
     )
+
+
+# ==================================================
+# PAGINA DE ENTRADA
+# ==================================================
 
 def index():
+
     return rx.box(
+
         rx.cond(
-            State.token == "",
-            vista_login(),
-            vista_principal(),
+
+            AppState.autenticado,
+
+            dashboard(),
+
+            login_page(),
         ),
-        background_color=FONDO_BASE, width="100%",
+
+        width="100%",
+        min_height="100vh",
+        background=c.FONDO_BASE,
+        color=c.TEXTO_PRINCIPAL,
+        font_family=c.FUENTE,
     )
 
-app = rx.App()
-app.add_page(index)
+
+# ==================================================
+# CONFIGURACION VISUAL GLOBAL
+# ==================================================
+
+app = rx.App(
+
+    stylesheets=["/fonts/fonts.css"],
+
+    theme=rx.theme(
+
+        appearance="dark",
+
+        accent_color="green",
+
+        radius="medium",
+    ),
+
+    style={
+
+        "font_family": c.FUENTE,
+
+        "background_color": c.FONDO_BASE,
+
+        "color": c.TEXTO_PRINCIPAL,
+
+        "margin": "0",
+
+        "padding": "0",
+
+        "box_sizing": "border-box",
+
+    },
+)
+
+
+# ==================================================
+# REGISTRO DE LA PAGINA PRINCIPAL
+# ==================================================
+
+app.add_page(
+
+    index,
+
+    route="/",
+
+    title="Agrotech | Control de riego",
+
+    description=(
+        "Sistema de monitorización agrícola "
+        "y control SCADA del equipo POKER 5."
+    ),
+)

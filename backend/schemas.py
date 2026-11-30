@@ -1,48 +1,107 @@
-from pydantic import BaseModel, ConfigDict
-from typing import List, Optional
 
-# --- Autenticación ---
+from typing import Optional, List
+
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    FiniteFloat,
+)
+
+
+# ==================================================
+# AUTENTICACION
+# ==================================================
+
 class LoginRequest(BaseModel):
-    username: str
-    password: str
+
+    username: str = Field(
+        min_length=1,
+        max_length=128,
+    )
+
+    password: str = Field(
+        min_length=1,
+        max_length=128,
+    )
+
 
 class Token(BaseModel):
+
     access_token: str
     token_type: str
     username: str
     role: str
 
-# --- Lecturas de Sensores ---
+
+# ==================================================
+# ENTRADA DE MEDICIONES
+# ==================================================
+
 class SensorDataIn(BaseModel):
-    value: float
-    timestamp: Optional[str] = None  # Si no se envía, el backend pone la hora UTC actual
+
+    value: FiniteFloat
+
+    timestamp: Optional[str] = Field(
+        default=None,
+        max_length=40,
+    )
+
+    model_config = ConfigDict(
+        extra="forbid"
+    )
+
+
+# ==================================================
+# SALIDA DE MEDICIONES
+# ==================================================
 
 class SensorDataOut(BaseModel):
+
     id: int
     sensor_id: str
     timestamp: str
     value: float
 
-    model_config = ConfigDict(from_attributes=True)
+    model_config = ConfigDict(
+        from_attributes=True
+    )
 
-# --- Sensores ---
+
+# ==================================================
+# SENSORES
+# ==================================================
+
 class SensorOut(BaseModel):
+
     id: str
-    parcel_id: int
+    parcel_id: Optional[int] = None
     type: str
     unit: str
     description: Optional[str] = None
     threshold_low: Optional[float] = None
     threshold_high: Optional[float] = None
 
-    model_config = ConfigDict(from_attributes=True)
+    model_config = ConfigDict(
+        from_attributes=True
+    )
 
-# --- Parcelas ---
+
+# ==================================================
+# PARCELAS
+# ==================================================
+
 class ParcelOut(BaseModel):
+
     id: int
     name: str
     location: str
-    user_id: int
-    sensors: List[SensorOut] = []
+    user_id: Optional[int] = None
 
-    model_config = ConfigDict(from_attributes=True)
+    sensors: List[SensorOut] = Field(
+        default_factory=list
+    )
+
+    model_config = ConfigDict(
+        from_attributes=True
+    )
