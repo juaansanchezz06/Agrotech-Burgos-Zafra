@@ -1,3 +1,4 @@
+
 import reflex as rx
 
 from . import colores as c
@@ -17,6 +18,42 @@ from .pages.historicos import historicos_page
 from .pages.umbrales import umbrales_page
 
 from .pages.alarmas import alarmas_page
+
+
+# ==================================================
+# ESTILOS GLOBALES
+# ==================================================
+
+ESTILOS_GLOBALES = """
+<style>
+
+button:not(:disabled):not([aria-disabled="true"]):not([data-disabled]),
+[role="button"]:not(:disabled):not([aria-disabled="true"]):not([data-disabled]),
+a[href]:not([aria-disabled="true"]) {
+    cursor: pointer !important;
+}
+
+button:not(:disabled):not([aria-disabled="true"]):not([data-disabled]) *,
+[role="button"]:not(:disabled):not([aria-disabled="true"]):not([data-disabled]) * {
+    cursor: pointer !important;
+}
+
+button:disabled,
+button[aria-disabled="true"],
+button[data-disabled],
+[role="button"][aria-disabled="true"],
+[role="button"][data-disabled],
+button:disabled *,
+button[aria-disabled="true"] *,
+button[data-disabled] *,
+[role="button"][aria-disabled="true"] *,
+[role="button"][data-disabled] * {
+    cursor: not-allowed !important;
+}
+
+</style>
+"""
+
 
 # ==================================================
 # TEMPORIZADOR DE ACTUALIZACION AUTOMATICA
@@ -93,6 +130,7 @@ def aviso_emergencia():
         rx.fragment(),
     )
 
+
 # ==================================================
 # APLICACION AUTENTICADA
 # ==================================================
@@ -113,7 +151,6 @@ def dashboard():
 
         # CONTENIDO PRINCIPAL
 
-        
         rx.cond(
 
             AppState.pantalla == "alarmas",
@@ -144,7 +181,6 @@ def dashboard():
             ),
         ),
 
-
         width="100%",
         min_height="100vh",
         background=c.FONDO_BASE,
@@ -162,6 +198,13 @@ def dashboard():
 def index():
 
     return rx.box(
+
+        # ESTILOS GLOBALES PARA TODAS LAS PANTALLAS
+
+        rx.html(
+            ESTILOS_GLOBALES,
+            display="none",
+        ),
 
         rx.cond(
 

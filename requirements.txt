@@ -1,0 +1,24 @@
+# AGROTECH - POKER 5
+# Python 3.11+ | Frontend, backend and alarm worker
+
+# Frontend
+reflex==0.11.0
+httpx==0.28.1
+
+# REST API
+fastapi
+uvicorn[standard]
+pydantic>=2,<3
+python-multipart
+
+# PostgreSQL and configuration
+SQLAlchemy>=2,<3
+pg8000
+python-dotenv
+
+# Authentication
+PyJWT>=2,<3
+bcrypt
+
+# Optional: direct PLC communication via S7 (not needed for simulated SCADA)
+# python-snap7

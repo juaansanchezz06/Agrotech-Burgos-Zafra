@@ -410,6 +410,15 @@ class AppState(rx.State):
 
         self.servicio_alarmas_consultado = False
 
+        self.hora_actual = ""
+        self.temp_min_global = ""
+        self.temp_max_global = ""
+        self.hum_min_global = ""
+        self.hum_max_global = ""
+        self.mensaje_umbrales_globales = ""
+        self.error_umbrales_globales = ""
+        self.cargando_umbrales_globales = False
+
 
     def _sesion_valida(self) -> bool:
 
@@ -1292,7 +1301,10 @@ class AppState(rx.State):
     # ==============================================
 
     @rx.event
-    async def controlar_valvula_finca(
+    async def controlar_valvula_finca(self, finca_id: int, abierta: bool):
+        await self._controlar_valvula_finca(finca_id, abierta)
+
+    async def _controlar_valvula_finca(
         self,
         finca_id: int,
         abierta: bool,
@@ -2095,7 +2107,7 @@ class AppState(rx.State):
 
         self.error_umbrales_globales = ""
 
-        self.cargar_umbrales_globales_desde_dashboard()
+        self._cargar_umbrales_globales_desde_dashboard()
 
     # ==============================================
     # CAMBIAR UBICACION Y SENSOR
@@ -3609,12 +3621,13 @@ class AppState(rx.State):
 
             filename=nombre,
         )
-    # ==========================================================
-    # ESTADO GENERAL NUEVO PARA LA PANTALLA PRINCIPAL / UMBRALES
-    # ==========================================================
 
-    hora_actual: str = datetime.now().strftime("%H:%M:%S")
 
+    # ==============================================
+    # ADAPTADORES PARA EL NUEVO DISEÑO
+    # ==============================================
+
+    hora_actual: str = ""
     temp_min_global: str = ""
     temp_max_global: str = ""
     hum_min_global: str = ""
@@ -3624,417 +3637,305 @@ class AppState(rx.State):
     error_umbrales_globales: str = ""
     cargando_umbrales_globales: bool = False
 
-    vista_actual: str = "principal"
-    finca_actual_id: int = 1
-
-    # ----------------------------------------------------------
-    # HELPERS
-    # ----------------------------------------------------------
-
-    def _api_base_url(self) -> str:
-        return (
-            os.getenv("BACKEND_API_URL")
-            or os.getenv("API_URL")
-            or "http://127.0.0.1:8000"
-        )
-
-    def _auth_headers(self) -> dict:
-        headers = {"Content-Type": "application/json"}
-        token = getattr(self, "token", "")
-        if token:
-            headers["Authorization"] = f"Bearer {token}"
-        return headers
-
-    def _parcel_is_system(self, finca: dict) -> bool:
-        nombre = str(finca.get("name", "")).strip().upper()
-        return nombre in {"EXTERIOR", "EXTERIOR_PARCELAS", "SISTEMA"}
-
-    def _sensor_value(self, sensor: dict, default="--"):
-        if not sensor:
-            return default
-        value = sensor.get("value", None)
-        if value is None:
-            return default
-        try:
-            if float(value).is_integer():
-                return str(int(float(value)))
-            return f"{float(value):.1f}".replace(".", ",")
-        except Exception:
-            return str(value)
-
-    def _sensor_unit(self, sensor: dict, default=""):
-        if not sensor:
-            return default
-        return str(sensor.get("unit", default) or default)
-
-    def _control_map(self) -> dict:
-        control = getattr(self, "control", {}) or {}
-        return dict(control.get("valvulas_fincas") or {})
-
-    def _update_local_finca_valve(self, finca_id: int, abierta: bool):
-        fincas_actuales = list(getattr(self, "fincas", []) or [])
-        nuevas = []
-        for finca in fincas_actuales:
-            if int(finca.get("id", 0)) == int(finca_id):
-                finca_nueva = dict(finca)
-                finca_nueva["valvula_abierta"] = abierta
-                nuevas.append(finca_nueva)
-            else:
-                nuevas.append(finca)
-        self.fincas = nuevas
-
-    def _post_control_to_backend(self):
-        payload = {
-            "simulado": True,
-            "en_marcha": bool((self.control or {}).get("en_marcha", False)),
-            "modo_automatico": bool((self.control or {}).get("modo_automatico", True)),
-            "valvula_general": bool((self.control or {}).get("valvula_general", False)),
-            "valvulas_fincas": dict((self.control or {}).get("valvulas_fincas", {})),
-            "emergencia_activa": bool((self.control or {}).get("emergencia_activa", False)),
-        }
-
-        try:
-            response = httpx.post(
-                f"{self._api_base_url()}/api/dashboard/control",
-                json=payload,
-                headers=self._auth_headers(),
-                timeout=20.0,
-            )
-            if response.status_code not in (200, 201):
-                # No lanzamos excepción fuerte para no romper la UI.
-                pass
-        except Exception:
-            pass
-
-    def _patch_threshold(self, sensor_id: str, low_value, high_value):
-        body = {
-            "threshold_low": low_value,
-            "threshold_high": high_value,
-        }
-
-        response = httpx.patch(
-            f"{self._api_base_url()}/api/sensors/{sensor_id}/thresholds",
-            json=body,
-            headers=self._auth_headers(),
-            timeout=20.0,
-        )
-        response.raise_for_status()
-
-    def _safe_float_or_none(self, value):
-        if value is None:
-            return None
-        texto = str(value).strip().replace(",", ".")
-        if texto == "":
-            return None
-        return float(texto)
-
-    def _ids_sensores_tipo_fincas(self, tipo: str) -> list[str]:
-        ids = []
-        for finca in list(getattr(self, "fincas", []) or []):
-            if self._parcel_is_system(finca):
-                continue
-            sensores = finca.get("sensors", {}) or {}
-            sensor = sensores.get(tipo) or {}
-            sensor_id = sensor.get("id")
-            if sensor_id:
-                ids.append(str(sensor_id))
-        return ids
-
-    # ----------------------------------------------------------
-    # VISTA / NAVEGACIÓN
-    # ----------------------------------------------------------
-
-    @rx.event
-    def cambiar_vista(self, vista: str, finca_id: int | None = None):
-        self.vista_actual = vista
-        if finca_id is not None:
-            self.finca_actual_id = int(finca_id)
-        self.hora_actual = datetime.now().strftime("%H:%M:%S")
-
-    # ----------------------------------------------------------
-    # HORA
-    # ----------------------------------------------------------
-
-    @rx.event
-    def actualizar_hora(self):
-        self.hora_actual = datetime.now().strftime("%H:%M:%S")
-
-    # ----------------------------------------------------------
-    # VARS DERIVADAS PARA LA UI
-    # ----------------------------------------------------------
-
     @rx.var
     def fincas_principales(self) -> list[dict]:
-        salida = []
+        resultado = []
 
-        control_map = self._control_map()
+        for finca in self.fincas:
+            sensores = finca.get("sensors") or {}
+            temperatura = sensores.get("temperatura") or {}
+            humedad = sensores.get("humedad") or {}
 
-        for finca in list(getattr(self, "fincas", []) or []):
-            if self._parcel_is_system(finca):
-                continue
+            resultado.append({
+                "id": int(finca["id"]),
+                "display_name": f"Finca {finca['id']}",
+                "valvula_abierta": bool(finca.get("valvula_abierta", False)),
+                "temperatura_valor": self._formatear_valor(temperatura.get("value")),
+                "temperatura_unit": str(temperatura.get("unit") or "°C"),
+                "humedad_valor": self._formatear_valor(humedad.get("value")),
+                "humedad_unit": str(humedad.get("unit") or "%"),
+            })
 
-            finca_id = int(finca.get("id", 0))
-            sensores = finca.get("sensors", {}) or {}
-            sensor_temp = sensores.get("temperatura") or {}
-            sensor_hum = sensores.get("humedad") or {}
-
-            abierta_backend = bool(finca.get("valvula_abierta", False))
-            abierta_control = bool(
-                control_map.get(str(finca_id), control_map.get(finca_id, False))
-            )
-            abierta = abierta_backend or abierta_control
-
-            salida.append(
-                {
-                    "id": finca_id,
-                    "display_name": f"Finca {finca_id}",
-                    "valvula_abierta": abierta,
-                    "temperatura_valor": self._sensor_value(sensor_temp),
-                    "temperatura_unit": self._sensor_unit(sensor_temp, "°C"),
-                    "humedad_valor": self._sensor_value(sensor_hum),
-                    "humedad_unit": self._sensor_unit(sensor_hum, "% HR"),
-                }
-            )
-
-        return salida
+        return resultado
 
     @rx.var
     def anemometro_valor(self) -> str:
-        for finca in list(getattr(self, "fincas", []) or []):
-            if self._parcel_is_system(finca):
-                sensor = (finca.get("sensors", {}) or {}).get("viento") or {}
-                return self._sensor_value(sensor)
-        return "--"
+        return self.velocidad_viento
 
     @rx.var
     def radiacion_valor(self) -> str:
-        for finca in list(getattr(self, "fincas", []) or []):
-            if self._parcel_is_system(finca):
-                sensor = (finca.get("sensors", {}) or {}).get("luz") or {}
-                return self._sensor_value(sensor)
-        return "--"
+        return self.radiacion_solar
 
     @rx.var
     def valvula_general_abierta(self) -> bool:
-        control_map = self._control_map()
-        return any(bool(v) for v in control_map.values())
-
-    @rx.var
-    def emergencia_activa(self) -> bool:
-        return bool((getattr(self, "control", {}) or {}).get("emergencia_activa", False))
-
-    @rx.var
-    def en_marcha(self) -> bool:
-        control = getattr(self, "control", {}) or {}
-        return bool(control.get("en_marcha", False))
-
-    @rx.var
-    def modo_automatico(self) -> bool:
-        control = getattr(self, "control", {}) or {}
-        return bool(control.get("modo_automatico", True))
+        return self.valvula_general
 
     @rx.var
     def estado_principal(self) -> str:
-        return "EN MARCHA" if self.en_marcha else "PARADO"
-
-    # ----------------------------------------------------------
-    # CONTROL SCADA PRINCIPAL
-    # ----------------------------------------------------------
+        return self.estado_sistema
 
     @rx.event
-    def toggle_valvula_finca(self, finca_id: int):
-        control = dict(getattr(self, "control", {}) or {})
-        mapa = dict(control.get("valvulas_fincas") or {})
+    async def toggle_valvula_finca(self, finca_id: int):
+        # Mantener las reglas vigentes de FastAPI.
+        # Nunca modificar localmente una válvula sin confirmación.
+        finca = next(
+            (f for f in self.fincas if f.get("id") == finca_id),
+            None,
+        )
 
-        clave = str(int(finca_id))
-        actual = bool(mapa.get(clave, False))
-        nuevo = not actual
+        if finca is None:
+            self.error_control = "No tienes acceso a esta finca."
+            return
 
-        # IMPORTANTE:
-        # ahora la finca se puede activar aunque la válvula general esté cerrada.
-        mapa[clave] = nuevo
-
-        alguna_abierta = any(bool(v) for v in mapa.values())
-
-        control["valvulas_fincas"] = mapa
-        control["valvula_general"] = alguna_abierta
-        control["en_marcha"] = alguna_abierta
-
-        self.control = control
-        self._update_local_finca_valve(finca_id=int(finca_id), abierta=nuevo)
-        self.hora_actual = datetime.now().strftime("%H:%M:%S")
-
-        self._post_control_to_backend()
+        await self._controlar_valvula_finca(
+            finca_id,
+            not bool(finca.get("valvula_abierta", False)),
+        )
 
     @rx.event
-    def toggle_emergencia(self):
-        control = dict(getattr(self, "control", {}) or {})
-        activa = bool(control.get("emergencia_activa", False))
+    async def toggle_emergencia(self):
+        if not self._sesion_valida() or not self.es_admin:
+            return
 
-        if not activa:
-            # Activar emergencia: cerrar todo.
-            control["emergencia_activa"] = True
-            control["en_marcha"] = False
-            control["valvula_general"] = False
+        if not self.conectado:
+            self.error_control = "No hay conexión con el servidor."
+            return
 
-            mapa = dict(control.get("valvulas_fincas") or {})
-            for key in list(mapa.keys()):
-                mapa[key] = False
-            control["valvulas_fincas"] = mapa
-
-            self.control = control
-
-            fincas_actuales = list(getattr(self, "fincas", []) or [])
-            nuevas = []
-            for finca in fincas_actuales:
-                finca_nueva = dict(finca)
-                finca_nueva["valvula_abierta"] = False
-                nuevas.append(finca_nueva)
-            self.fincas = nuevas
-
+        # El rearme no arranca el sistema ni abre válvulas.
+        if self.emergencia_activa:
+            await self._enviar_control({"rearme": True})
         else:
-            # El mismo botón hace de rearme.
-            control["emergencia_activa"] = False
-            self.control = control
-
-        self.hora_actual = datetime.now().strftime("%H:%M:%S")
-        self._post_control_to_backend()
+            await self._enviar_control({"emergencia": True})
 
     @rx.event
-    def activar_marcha(self):
-        control = dict(getattr(self, "control", {}) or {})
-        control["en_marcha"] = True
-        self.control = control
-        self.hora_actual = datetime.now().strftime("%H:%M:%S")
-        self._post_control_to_backend()
+    async def activar_modo_manual(self):
+        await self._enviar_control({"modo_automatico": False})
 
     @rx.event
-    def activar_paro(self):
-        control = dict(getattr(self, "control", {}) or {})
-        control["en_marcha"] = False
-        control["valvula_general"] = False
+    async def activar_modo_automatico(self):
+        await self._enviar_control({"modo_automatico": True})
 
-        mapa = dict(control.get("valvulas_fincas") or {})
-        for key in list(mapa.keys()):
-            mapa[key] = False
-        control["valvulas_fincas"] = mapa
-        self.control = control
-
-        fincas_actuales = list(getattr(self, "fincas", []) or [])
-        nuevas = []
-        for finca in fincas_actuales:
-            finca_nueva = dict(finca)
-            finca_nueva["valvula_abierta"] = False
-            nuevas.append(finca_nueva)
-        self.fincas = nuevas
-
-        self.hora_actual = datetime.now().strftime("%H:%M:%S")
-        self._post_control_to_backend()
-
-    @rx.event
-    def activar_modo_manual(self):
-        control = dict(getattr(self, "control", {}) or {})
-        control["modo_automatico"] = False
-        self.control = control
-        self.hora_actual = datetime.now().strftime("%H:%M:%S")
-        self._post_control_to_backend()
-
-    @rx.event
-    def activar_modo_automatico(self):
-        control = dict(getattr(self, "control", {}) or {})
-        control["modo_automatico"] = True
-        self.control = control
-        self.hora_actual = datetime.now().strftime("%H:%M:%S")
-        self._post_control_to_backend()
-
-    # ----------------------------------------------------------
-    # INPUTS UMBRALES GLOBALES
-    # ----------------------------------------------------------
+    # ==============================================
+    # FORMULARIO DE UMBRALES CONJUNTOS
+    # ==============================================
 
     @rx.event
     def set_temp_min_global(self, value: str):
-        self.temp_min_global = value
+        if self.es_admin:
+            self.temp_min_global = value
+            self.mensaje_umbrales_globales = ""
 
     @rx.event
     def set_temp_max_global(self, value: str):
-        self.temp_max_global = value
+        if self.es_admin:
+            self.temp_max_global = value
+            self.mensaje_umbrales_globales = ""
 
     @rx.event
     def set_hum_min_global(self, value: str):
-        self.hum_min_global = value
+        if self.es_admin:
+            self.hum_min_global = value
+            self.mensaje_umbrales_globales = ""
 
     @rx.event
     def set_hum_max_global(self, value: str):
-        self.hum_max_global = value
+        if self.es_admin:
+            self.hum_max_global = value
+            self.mensaje_umbrales_globales = ""
 
-    # ----------------------------------------------------------
-    # CARGAR UMBRALES GLOBALES DESDE DASHBOARD
-    # ----------------------------------------------------------
+    def _cargar_umbrales_globales_desde_dashboard(self):
+        # Si las fincas tienen límites distintos, no presentar
+        # los de la primera finca como si fueran comunes.
+        diferencias = False
+        for tipo, prefijo in (("temperatura", "temp"), ("humedad", "hum")):
+            sensores = [
+                (finca.get("sensors") or {}).get(tipo) or {}
+                for finca in self.fincas
+            ]
+
+            for campo, sufijo in (("threshold_low", "min"), ("threshold_high", "max")):
+                valores = [sensor.get(campo) for sensor in sensores]
+                texto = ""
+
+                if valores and all(sensor.get("id") for sensor in sensores):
+                    if all(valor == valores[0] for valor in valores):
+                        if valores[0] is not None:
+                            texto = self._formatear_valor(valores[0])
+                    else:
+                        diferencias = True
+
+                setattr(self, f"{prefijo}_{sufijo}_global", texto)
+
+        if diferencias:
+            self.error_umbrales_globales = (
+                "Los límites actuales difieren entre fincas. "
+                "Los campos comunes se muestran únicamente cuando coinciden."
+            )
 
     @rx.event
     def cargar_umbrales_globales_desde_dashboard(self):
-        try:
-            fincas = list(getattr(self, "fincas", []) or [])
-            for finca in fincas:
-                if self._parcel_is_system(finca):
-                    continue
-
-                sensores = finca.get("sensors", {}) or {}
-                temp = sensores.get("temperatura") or {}
-                hum = sensores.get("humedad") or {}
-
-                t_low = temp.get("threshold_low", None)
-                t_high = temp.get("threshold_high", None)
-                h_low = hum.get("threshold_low", None)
-                h_high = hum.get("threshold_high", None)
-
-                self.temp_min_global = "" if t_low is None else str(t_low).replace(".", ",")
-                self.temp_max_global = "" if t_high is None else str(t_high).replace(".", ",")
-                self.hum_min_global = "" if h_low is None else str(h_low).replace(".", ",")
-                self.hum_max_global = "" if h_high is None else str(h_high).replace(".", ",")
-                break
-        except Exception:
-            pass
-
-    # ----------------------------------------------------------
-    # GUARDAR UMBRALES GLOBALES
-    # ----------------------------------------------------------
+        if self.es_admin:
+            self._cargar_umbrales_globales_desde_dashboard()
 
     @rx.event
-    def guardar_umbrales_globales(self):
-        self.cargando_umbrales_globales = True
+    async def guardar_umbrales_globales(self):
+
+        if not self._sesion_valida():
+            return
+
+        if not self.es_admin:
+            return
+
+        if self.cargando_umbrales_globales:
+            return
+
         self.mensaje_umbrales_globales = ""
         self.error_umbrales_globales = ""
 
+        if not self.conectado:
+            self.error_umbrales_globales = (
+                "No hay conexión con el servidor."
+            )
+            return
+
         try:
-            t_low = self._safe_float_or_none(self.temp_min_global)
-            t_high = self._safe_float_or_none(self.temp_max_global)
-            h_low = self._safe_float_or_none(self.hum_min_global)
-            h_high = self._safe_float_or_none(self.hum_max_global)
 
-            if t_low is not None and t_high is not None and t_low > t_high:
-                raise ValueError("El mínimo de temperatura no puede ser mayor que el máximo.")
-
-            if h_low is not None and h_high is not None and h_low > h_high:
-                raise ValueError("El mínimo de humedad no puede ser mayor que el máximo.")
-
-            # Aplicar a las 3 fincas
-            temp_ids = self._ids_sensores_tipo_fincas("temperatura")
-            hum_ids = self._ids_sensores_tipo_fincas("humedad")
-
-            for sensor_id in temp_ids:
-                self._patch_threshold(sensor_id, t_low, t_high)
-
-            for sensor_id in hum_ids:
-                self._patch_threshold(sensor_id, h_low, h_high)
-
-            self.mensaje_umbrales_globales = (
-                "Umbrales globales guardados correctamente para las 3 fincas."
+            temp_min = self._convertir_umbral(
+                self.temp_min_global
             )
 
-        except Exception as error:
+            temp_max = self._convertir_umbral(
+                self.temp_max_global
+            )
+
+            hum_min = self._convertir_umbral(
+                self.hum_min_global
+            )
+
+            hum_max = self._convertir_umbral(
+                self.hum_max_global
+            )
+
+            if (
+                temp_min is not None
+                and temp_max is not None
+                and temp_min >= temp_max
+            ):
+                raise ValueError(
+                    "El mínimo de temperatura debe "
+                    "ser menor que el máximo."
+                )
+
+            if (
+                hum_min is not None
+                and hum_max is not None
+                and hum_min >= hum_max
+            ):
+                raise ValueError(
+                    "El mínimo de humedad debe "
+                    "ser menor que el máximo."
+                )
+
+            for valor in (hum_min, hum_max):
+
+                if valor is not None and not 0 <= valor <= 100:
+
+                    raise ValueError(
+                        "La humedad debe estar entre 0 y 100."
+                    )
+
+        except ValueError as error:
+
             self.error_umbrales_globales = str(error)
 
+            return
+
+        payload = {
+            "temp_min": temp_min,
+            "temp_max": temp_max,
+            "hum_min": hum_min,
+            "hum_max": hum_max,
+        }
+
+        self.cargando_umbrales_globales = True
+
+        yield
+
+        try:
+
+            async with httpx.AsyncClient(
+                timeout=REQUEST_TIMEOUT,
+                follow_redirects=False,
+                trust_env=False,
+            ) as client:
+
+                response = await client.patch(
+                    f"{API_URL}/thresholds/global",
+                    headers=self._headers(),
+                    json=payload,
+                )
+
+            if response.status_code == 401:
+
+                self._limpiar_sesion()
+
+                self.error_login = (
+                    "Tu sesión ha caducado."
+                )
+
+                return
+
+            if response.status_code == 403:
+
+                self.error_umbrales_globales = (
+                    "No tienes permisos de administración."
+                )
+
+                return
+
+            if response.status_code != 200:
+
+                detalle = response.json().get("detail")
+
+                self.error_umbrales_globales = (
+                    detalle
+                    if isinstance(detalle, str)
+                    else "No se han podido guardar los umbrales."
+                )
+
+                return
+
+            await self._cargar_dashboard()
+
+            if not self.autenticado:
+                return
+
+            if not self.conectado:
+
+                self.error_umbrales_globales = (
+                    "Umbrales guardados, pero no se ha "
+                    "podido actualizar la pantalla."
+                )
+
+                return
+
+            self.mensaje_umbrales_globales = (
+                "Umbrales globales guardados "
+                "correctamente para las 3 fincas."
+            )
+
+        except (
+            httpx.HTTPError,
+            ValueError,
+            TypeError,
+            AttributeError,
+        ):
+
+            self.error_umbrales_globales = (
+                "Error de comunicación. No se ha podido "
+                "confirmar el resultado del guardado."
+            )
+
         finally:
+
             self.cargando_umbrales_globales = False
-            self.hora_actual = datetime.now().strftime("%H:%M:%S")

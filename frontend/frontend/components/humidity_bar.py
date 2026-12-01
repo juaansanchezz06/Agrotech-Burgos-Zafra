@@ -1,6 +1,15 @@
+
 import reflex as rx
 
 from .. import colores as c
+
+
+# ==================================================
+# RANGO ORIENTATIVO DE HUMEDAD
+# ==================================================
+
+HUMEDAD_OPTIMA_MIN = 40
+HUMEDAD_OPTIMA_MAX = 70
 
 
 # ==================================================
@@ -16,12 +25,45 @@ def humidity_bar(
     tiene_datos=True,
     tiene_umbrales=False,
     inicio_optimo="40%",
-    ancho_optimo="35%",
-    fin_optimo="75%",
+    ancho_optimo="30%",
+    fin_optimo="70%",
     limite_bajo="40",
-    limite_alto="75",
+    limite_alto="70",
     ultima_medicion="",
 ):
+
+    # Si existen umbrales, utilizar los configurados.
+    # En caso contrario, mostrar el rango orientativo.
+
+    inicio_rango = rx.cond(
+        tiene_umbrales,
+        inicio_optimo,
+        f"{HUMEDAD_OPTIMA_MIN}%",
+    )
+
+    ancho_rango = rx.cond(
+        tiene_umbrales,
+        ancho_optimo,
+        f"{HUMEDAD_OPTIMA_MAX - HUMEDAD_OPTIMA_MIN}%",
+    )
+
+    fin_rango = rx.cond(
+        tiene_umbrales,
+        fin_optimo,
+        f"{HUMEDAD_OPTIMA_MAX}%",
+    )
+
+    minimo_rango = rx.cond(
+        tiene_umbrales,
+        limite_bajo,
+        str(HUMEDAD_OPTIMA_MIN),
+    )
+
+    maximo_rango = rx.cond(
+        tiene_umbrales,
+        limite_alto,
+        str(HUMEDAD_OPTIMA_MAX),
+    )
 
     return rx.vstack(
 
@@ -69,25 +111,25 @@ def humidity_bar(
             wrap="wrap",
         ),
 
+        # ==========================================
         # BARRA PRINCIPAL
+        # ==========================================
 
         rx.box(
 
-            rx.cond(
+            # Franja verde del rango optimo.
 
-                tiene_umbrales,
-
-                rx.box(
-                    position="absolute",
-                    left=inicio_optimo,
-                    width=ancho_optimo,
-                    height="100%",
-                    background=c.VERDE,
-                    opacity="0.35",
-                ),
-
-                rx.fragment(),
+            rx.box(
+                position="absolute",
+                left=inicio_rango,
+                width=ancho_rango,
+                height="100%",
+                background=c.VERDE,
+                opacity="0.35",
+                transition="left 0.3s ease, width 0.3s ease",
             ),
+
+            # Indicador blanco de la medicion real.
 
             rx.cond(
 
@@ -102,6 +144,8 @@ def humidity_bar(
                     background=c.TEXTO_PRINCIPAL,
                     border_radius="4px",
                     transform="translateX(-50%)",
+                    transition="left 0.4s ease",
+                    z_index="2",
                 ),
 
                 rx.fragment(),
@@ -115,7 +159,9 @@ def humidity_bar(
             margin_top="20px",
         ),
 
-        # ESCALA
+        # ==========================================
+        # ESCALA DE HUMEDAD
+        # ==========================================
 
         rx.box(
 
@@ -127,32 +173,22 @@ def humidity_bar(
                 font_size="12px",
             ),
 
-            rx.cond(
+            rx.text(
+                minimo_rango,
+                position="absolute",
+                left=inicio_rango,
+                transform="translateX(-50%)",
+                color=c.TEXTO_SECUNDARIO,
+                font_size="12px",
+            ),
 
-                tiene_umbrales,
-
-                rx.fragment(
-
-                    rx.text(
-                        limite_bajo,
-                        position="absolute",
-                        left=inicio_optimo,
-                        transform="translateX(-50%)",
-                        color=c.TEXTO_SECUNDARIO,
-                        font_size="12px",
-                    ),
-
-                    rx.text(
-                        limite_alto,
-                        position="absolute",
-                        left=fin_optimo,
-                        transform="translateX(-50%)",
-                        color=c.TEXTO_SECUNDARIO,
-                        font_size="12px",
-                    ),
-                ),
-
-                rx.fragment(),
+            rx.text(
+                maximo_rango,
+                position="absolute",
+                left=fin_rango,
+                transform="translateX(-50%)",
+                color=c.TEXTO_SECUNDARIO,
+                font_size="12px",
             ),
 
             rx.text(
@@ -168,30 +204,60 @@ def humidity_bar(
             height="20px",
         ),
 
+        # ==========================================
+        # LEYENDA DEL RANGO
+        # ==========================================
+
+        rx.flex(
+
+            rx.text(
+                rx.cond(
+                    tiene_umbrales,
+                    "RANGO CONFIGURADO:",
+                    "ÓPTIMA ORIENTATIVA:",
+                ),
+            ),
+
+            rx.text(minimo_rango),
+
+            rx.text("–"),
+
+            rx.text(maximo_rango),
+
+            rx.text("%"),
+
+            justify="center",
+            align="center",
+            wrap="wrap",
+            gap="4px",
+            width="100%",
+            color=c.VERDE,
+            font_size="13px",
+            font_weight="600",
+        ),
+
+        # ==========================================
+        # INFORMACION DE UMBRALES
+        # ==========================================
+
         rx.cond(
 
             tiene_umbrales,
 
-            rx.hstack(
-                rx.text("ÓPTIMA"),
-                rx.text(limite_bajo),
-                rx.text("-"),
-                rx.text(limite_alto),
-                rx.text("%"),
-                justify="center",
-                width="100%",
-                color=c.TEXTO_SECUNDARIO,
-                font_size="13px",
-            ),
+            rx.fragment(),
 
             rx.text(
-                "UMBRALES PENDIENTES DE CONFIGURAR",
+                "Rango orientativo independiente de las alarmas.",
                 color=c.TEXTO_SECUNDARIO,
                 font_size="12px",
                 text_align="center",
                 width="100%",
             ),
         ),
+
+        # ==========================================
+        # ULTIMA MEDICION
+        # ==========================================
 
         rx.text(
             "Última medición: ",
@@ -205,7 +271,9 @@ def humidity_bar(
         border_radius=c.RADIO_PANEL,
         padding="20px",
         width="100%",
+        min_width="0",
         min_height="280px",
+        box_sizing="border-box",
         align="stretch",
         spacing="3",
         font_family=c.FUENTE,

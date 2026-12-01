@@ -151,6 +151,16 @@ class ThresholdAction(BaseModel):
 # FUNCIONES AUXILIARES
 # ==================================================
 
+class GlobalThresholdAction(BaseModel):
+    # Los cuatro campos son obligatorios; null significa sin límite.
+    temp_min: Optional[StrictFloat]
+    temp_max: Optional[StrictFloat]
+    hum_min: Optional[StrictFloat]
+    hum_max: Optional[StrictFloat]
+
+    model_config = ConfigDict(extra="forbid")
+
+
 def is_system_parcel(parcel: Parcel) -> bool:
 
     return (parcel.name or "").strip().upper() in (
@@ -1224,6 +1234,92 @@ def update_scada_control(
 # 7. CONFIGURACION DE UMBRALES DE SENSORES
 # EXCLUSIVO PARA ADMINISTRADORES
 # ==================================================
+
+@router.patch("/thresholds/global")
+def update_global_thresholds(
+    action: GlobalThresholdAction,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_admin),
+):
+    """Aplica los límites comunes a los seis sensores agrícolas."""
+    limites = {
+        "temperatura": (action.temp_min, action.temp_max),
+        "humedad": (action.hum_min, action.hum_max),
+    }
+    try:
+        for tipo, (bajo, alto) in limites.items():
+            for valor in (bajo, alto):
+                if valor is None:
+                    continue
+                if not math.isfinite(valor):
+                    raise HTTPException(422, "El umbral debe ser finito")
+                if tipo == "humedad" and not 0 <= valor <= 100:
+                    raise HTTPException(422, "La humedad debe estar entre 0 y 100")
+            if bajo is not None and alto is not None and bajo >= alto:
+                raise HTTPException(422, f"El mínimo de {tipo} debe ser menor que el máximo")
+
+        parcelas = db.query(Parcel).order_by(Parcel.id).all()
+        ids = {parcela.id for parcela in parcelas if not is_system_parcel(parcela)}
+        if len(ids) != 3:
+            raise HTTPException(409, "Se requieren exactamente tres fincas agrícolas")
+
+        sensores = (
+            db.query(Sensor)
+            .filter(
+                Sensor.parcel_id.in_(ids),
+                func.lower(func.trim(Sensor.type)).in_(tuple(limites)),
+            )
+            .order_by(Sensor.id)
+            .with_for_update(of=Sensor)
+            .all()
+        )
+        esperados = {(pid, tipo) for pid in ids for tipo in limites}
+        encontrados = {(sensor.parcel_id, normalize_sensor_type(sensor)) for sensor in sensores}
+        if len(sensores) != 6 or encontrados != esperados:
+            raise HTTPException(409, "Cada finca debe tener un sensor de temperatura y uno de humedad")
+
+        # Validar todos antes de modificar cualquiera.
+        for sensor in sensores:
+            for valor in limites[normalize_sensor_type(sensor)]:
+                if valor is not None:
+                    validate_sensor_value(sensor, valor)
+
+        for sensor in sensores:
+            bajo, alto = limites[normalize_sensor_type(sensor)]
+            anterior = {
+                "sensor_id": sensor.id,
+                "threshold_low": sensor.threshold_low,
+                "threshold_high": sensor.threshold_high,
+            }
+            nuevo = {
+                "sensor_id": sensor.id,
+                "threshold_low": bajo,
+                "threshold_high": alto,
+            }
+            sensor.threshold_low = bajo
+            sensor.threshold_high = alto
+            registrar_evento(
+                db=db,
+                accion="MODIFICAR_UMBRALES",
+                payload={**nuevo, "global": True},
+                anterior=anterior,
+                nuevo=nuevo,
+                usuario=current_user,
+            )
+        # Una única confirmación para los seis sensores y sus auditorías.
+        db.commit()
+        return {"message": "Umbrales globales actualizados", "sensores_actualizados": 6}
+    except HTTPException:
+        db.rollback()
+        raise
+    except SQLAlchemyError:
+        db.rollback()
+        logger.exception("Error al guardar los umbrales globales")
+        raise HTTPException(503, "No se han podido guardar los umbrales globales")
+    except Exception:
+        db.rollback()
+        raise
+
 
 @router.patch("/sensors/{sensor_id}/thresholds")
 
