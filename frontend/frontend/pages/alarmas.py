@@ -1,4 +1,4 @@
-
+﻿
 import reflex as rx
 
 from .. import colores as c
@@ -213,7 +213,7 @@ def bloque_reconocimiento(alarma):
             rx.hstack(
 
                 rx.icon(
-                    "check-circle",
+                    "check-check",
                     color=c.AMBAR,
                     size=22,
                 ),
@@ -288,7 +288,7 @@ def bloque_reconocimiento(alarma):
                 rx.button(
 
                     rx.icon(
-                        "check-circle",
+                        "check-check",
                         size=20,
                     ),
 
@@ -337,7 +337,7 @@ def bloque_resolucion(alarma):
         rx.hstack(
 
             rx.icon(
-                "check-circle",
+                "check-check",
                 size=22,
                 color=c.VERDE,
             ),
@@ -426,7 +426,7 @@ def tarjeta_alarma(alarma):
                 resuelta,
 
                 rx.icon(
-                    "check-circle",
+                    "check-check",
                     size=34,
                     color=c.VERDE,
                 ),
@@ -855,7 +855,7 @@ def alarmas_page():
                 AppState.mensaje_alarmas,
                 c.VERDE,
                 c.VERDE_OSCURO,
-                "check-circle",
+                "check-check",
             ),
 
             rx.fragment(),
@@ -956,3 +956,4 @@ def alarmas_page():
         align="stretch",
         box_sizing="border-box",
     )
+
