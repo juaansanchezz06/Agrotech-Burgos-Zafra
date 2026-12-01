@@ -1,9 +1,10 @@
-
 import reflex as rx
 
 from . import colores as c
 
 from .states.app_state import AppState
+
+from .services.http_client import http_client_lifespan
 
 from .components.navbar import navbar
 
@@ -257,6 +258,13 @@ app = rx.App(
     },
 )
 
+# ==================================================
+# CICLO DE VIDA DE LAS CONEXIONES HTTP
+# ==================================================
+
+app.register_lifespan_task(
+    http_client_lifespan
+)
 
 # ==================================================
 # REGISTRO DE LA PAGINA PRINCIPAL

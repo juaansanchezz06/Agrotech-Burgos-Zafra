@@ -8,6 +8,7 @@ from urllib.parse import quote
 import csv
 import io
 import re
+from ..services.http_client import get_http_client
 
 # ==================================================
 # CONFIGURACION DE FASTAPI
@@ -19,6 +20,9 @@ API_URL = os.getenv(
 ).rstrip("/")
 
 REQUEST_TIMEOUT = 10.0
+
+MONITOR_INTERVAL = 10.0
+ALARM_HISTORY_INTERVAL = 30.0
 
 
 # ==================================================
@@ -38,6 +42,10 @@ class AppState(rx.State):
     _last_request: float = 0.0
 
     _actualizacion_en_curso: bool = False
+
+    _last_monitor_request: float = 0.0
+
+    _last_alarm_history_request: float = 0.0
 
 
     # ----------------------------------------------
@@ -324,6 +332,10 @@ class AppState(rx.State):
 
         self._last_request = 0.0
 
+        self._last_monitor_request = 0.0
+
+        self._last_alarm_history_request = 0.0
+
         self._actualizacion_en_curso = False
 
         self.autenticado = False
@@ -494,11 +506,7 @@ class AppState(rx.State):
 
         try:
 
-            async with httpx.AsyncClient(
-                timeout=REQUEST_TIMEOUT,
-                follow_redirects=False,
-                trust_env=False,
-            ) as client:
+            async with get_http_client() as client:
 
                 response = await client.post(
 
@@ -615,11 +623,7 @@ class AppState(rx.State):
 
         try:
 
-            async with httpx.AsyncClient(
-                timeout=REQUEST_TIMEOUT,
-                follow_redirects=False,
-                trust_env=False,
-            ) as client:
+            async with get_http_client() as client:
 
                 response = await client.get(
 
@@ -792,28 +796,58 @@ class AppState(rx.State):
     # ==============================================
 
     
+
     @rx.event
     async def actualizacion_automatica(
         self,
         _marca_temporal: str,
     ):
 
-        if self.autenticado:
+        if not self.autenticado:
+            return
 
-            await self._actualizar_mediciones()
+        # Actualizar sensores y estado SCADA.
+        await self._actualizar_mediciones()
 
-            if not self.autenticado:
-                return
+        if not self.autenticado:
+            return
+
+        # Si se pierde la conexion, invalidar el monitor.
+        if not self.conectado:
+
+            self.servicio_alarmas = {}
+
+            self.servicio_alarmas_consultado = False
+
+            self._last_monitor_request = 0.0
+
+            return
+
+        ahora = time.monotonic()
+
+        # Consultar el monitor cada 10 segundos.
+        if (
+            not self.servicio_alarmas_consultado
+            or ahora - self._last_monitor_request
+            >= MONITOR_INTERVAL
+        ):
+
+            self._last_monitor_request = ahora
 
             await self._cargar_estado_servicio_alarmas()
 
-            if (
-                self.autenticado
-                and self.pantalla == "alarmas"
-                and not self.reconociendo_alarma
-            ):
+        if not self.autenticado:
+            return
 
-                await self._cargar_alarmas_persistentes()
+        # Actualizar alarmas solo en su pantalla.
+        if (
+            self.pantalla == "alarmas"
+            and not self.reconociendo_alarma
+        ):
+
+            await self._cargar_alarmas_persistentes(
+                forzar_historico=False
+            )
 
 
 
@@ -1098,7 +1132,7 @@ class AppState(rx.State):
         if not self._sesion_valida():
             return
 
-        if not self.autenticado or self.rol != "admin":
+                if not self.autenticado or self.rol != "admin":
 
             self.error_control = (
                 "No tienes permisos para controlar el sistema."
@@ -1116,11 +1150,7 @@ class AppState(rx.State):
 
         try:
 
-            async with httpx.AsyncClient(
-                timeout=REQUEST_TIMEOUT,
-                follow_redirects=False,
-                trust_env=False,
-            ) as client:
+            async with get_http_client() as client:
 
                 response = await client.post(
 
@@ -1261,7 +1291,7 @@ class AppState(rx.State):
 
 
 
-    @rx.var
+        @rx.var
     def puede_controlar_fincas(self) -> bool:
 
         return (
@@ -1721,11 +1751,7 @@ class AppState(rx.State):
 
         try:
 
-            async with httpx.AsyncClient(
-                timeout=REQUEST_TIMEOUT,
-                follow_redirects=False,
-                trust_env=False,
-            ) as client:
+            async with get_http_client() as client:
 
                 response = await client.get(
 
@@ -2304,11 +2330,7 @@ class AppState(rx.State):
 
         try:
 
-            async with httpx.AsyncClient(
-                timeout=REQUEST_TIMEOUT,
-                follow_redirects=False,
-                trust_env=False,
-            ) as client:
+            async with get_http_client() as client:
 
                 response = await client.patch(
 
@@ -2577,7 +2599,11 @@ class AppState(rx.State):
     # CONSULTAR ALARMAS PERSISTENTES
     # ==============================================
 
-    async def _cargar_alarmas_persistentes(self):
+
+    async def _cargar_alarmas_persistentes(
+        self,
+        forzar_historico: bool = True,
+    ):
 
         if not self._sesion_valida():
             return
@@ -2589,13 +2615,19 @@ class AppState(rx.State):
 
         self.error_alarmas = ""
 
+        consultar_historico = (
+            forzar_historico
+            or not self.alarmas_consultadas
+            or time.monotonic()
+            - self._last_alarm_history_request
+            >= ALARM_HISTORY_INTERVAL
+        )
+
         try:
 
-            async with httpx.AsyncClient(
-                timeout=REQUEST_TIMEOUT,
-                follow_redirects=False,
-                trust_env=False,
-            ) as client:
+            async with get_http_client() as client:
+
+                # Consultar siempre las alarmas activas.
 
                 respuesta_activas = await client.get(
                     f"{API_URL}/alarms",
@@ -2606,60 +2638,87 @@ class AppState(rx.State):
                     },
                 )
 
-                respuesta_resueltas = await client.get(
-                    f"{API_URL}/alarms",
-                    headers=self._headers(),
-                    params={
-                        "estado": "resueltas",
-                        "limit": 100,
-                    },
-                )
+                if respuesta_activas.status_code == 401:
 
-            if (
-                respuesta_activas.status_code == 401
-                or respuesta_resueltas.status_code == 401
-            ):
+                    self._limpiar_sesion()
 
-                self._limpiar_sesion()
+                    self.error_login = (
+                        "Tu sesión ha caducado."
+                    )
 
-                self.error_login = (
-                    "Tu sesión ha caducado."
-                )
+                    return
 
-                return
+                if respuesta_activas.status_code != 200:
 
-            if (
-                respuesta_activas.status_code != 200
-                or respuesta_resueltas.status_code != 200
-            ):
+                    self.alarmas_consultadas = False
 
-                self.alarmas_consultadas = False
+                    self.error_alarmas = (
+                        "No se han podido recuperar "
+                        "las alarmas activas."
+                    )
 
-                self.error_alarmas = (
-                    "No se han podido recuperar "
-                    "las alarmas almacenadas."
-                )
+                    return
 
-                return
+                activas = respuesta_activas.json()
 
-            activas = respuesta_activas.json()
+                if not isinstance(activas, list):
 
-            resueltas = respuesta_resueltas.json()
+                    raise ValueError(
+                        "Respuesta de alarmas incorrecta"
+                    )
 
-            if (
-                not isinstance(activas, list)
-                or not isinstance(resueltas, list)
-            ):
+                self.alarmas_activas = activas
 
-                raise ValueError(
-                    "Respuesta de alarmas incorrecta"
-                )
+                # Consultar alarmas resueltas cada 30 segundos
+                # o cuando se solicita una actualizacion manual.
 
-            self.alarmas_activas = activas
+                if consultar_historico:
 
-            self.alarmas_resueltas = resueltas
+                    respuesta_resueltas = await client.get(
+                        f"{API_URL}/alarms",
+                        headers=self._headers(),
+                        params={
+                            "estado": "resueltas",
+                            "limit": 100,
+                        },
+                    )
 
-            self.alarmas_consultadas = True
+                    if respuesta_resueltas.status_code == 401:
+
+                        self._limpiar_sesion()
+
+                        self.error_login = (
+                            "Tu sesión ha caducado."
+                        )
+
+                        return
+
+                    if respuesta_resueltas.status_code != 200:
+
+                        self.alarmas_consultadas = False
+
+                        self.error_alarmas = (
+                            "No se ha podido recuperar "
+                            "el histórico de alarmas."
+                        )
+
+                        return
+
+                    resueltas = respuesta_resueltas.json()
+
+                    if not isinstance(resueltas, list):
+
+                        raise ValueError(
+                            "Respuesta de histórico incorrecta"
+                        )
+
+                    self.alarmas_resueltas = resueltas
+
+                    self._last_alarm_history_request = (
+                        time.monotonic()
+                    )
+
+                self.alarmas_consultadas = True
 
         except (
             httpx.HTTPError,
@@ -2678,7 +2737,6 @@ class AppState(rx.State):
         finally:
 
             self.cargando_alarmas = False
-
 
     # ==============================================
     # ACTUALIZACION MANUAL
@@ -3071,11 +3129,7 @@ class AppState(rx.State):
 
         try:
 
-            async with httpx.AsyncClient(
-                timeout=REQUEST_TIMEOUT,
-                follow_redirects=False,
-                trust_env=False,
-            ) as client:
+            async with get_http_client() as client:
 
                 response = await client.post(
 
@@ -3187,11 +3241,7 @@ class AppState(rx.State):
 
         try:
 
-            async with httpx.AsyncClient(
-                timeout=REQUEST_TIMEOUT,
-                follow_redirects=False,
-                trust_env=False,
-            ) as client:
+            async with get_http_client() as client:
 
                 response = await client.get(
 
@@ -3863,11 +3913,7 @@ class AppState(rx.State):
 
         try:
 
-            async with httpx.AsyncClient(
-                timeout=REQUEST_TIMEOUT,
-                follow_redirects=False,
-                trust_env=False,
-            ) as client:
+            async with get_http_client() as client:
 
                 response = await client.patch(
                     f"{API_URL}/thresholds/global",
