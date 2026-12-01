@@ -1,11 +1,13 @@
 import os
 import time
 import math
-
 import httpx
 import reflex as rx
 from datetime import date, datetime, timedelta
 from urllib.parse import quote
+import csv
+import io
+import re
 
 # ==================================================
 # CONFIGURACION DE FASTAPI
@@ -3394,4 +3396,229 @@ class AppState(rx.State):
             self.servicio_alarmas.get(
                 "consecutive_errors"
             ) or 0
+        )
+
+
+    # ==============================================
+    # EXPORTACION DE HISTORICOS A CSV
+    # ==============================================
+
+    def _texto_csv_seguro(self, valor):
+
+        texto = str(
+            valor if valor is not None else ""
+        )
+
+        # Evitar que Excel interprete textos
+        # procedentes de la base de datos
+        # como formulas ejecutables.
+
+        if texto.lstrip().startswith(
+            ("=", "+", "-", "@")
+        ) or texto.startswith(
+            ("\t", "\r", "\n")
+        ):
+
+            return "'" + texto
+
+        return texto
+
+
+    @rx.event
+    def descargar_historico_csv(self):
+
+        # ==========================================
+        # COMPROBAR SESION Y DATOS
+        # ==========================================
+
+        if not self._sesion_valida():
+            return
+
+        if not self.autenticado:
+            return
+
+        if self.cargando_historico:
+            return
+
+        if not self.historico_consultado:
+            return
+
+        if not self.datos_historico:
+
+            self.error_historico = (
+                "No existen mediciones para exportar."
+            )
+
+            return
+
+        # ==========================================
+        # LOCALIZAR EL SENSOR SELECCIONADO
+        # ==========================================
+
+        tipos = {
+
+            "Humedad del suelo": "humedad",
+
+            "Temperatura": "temperatura",
+
+            "Velocidad del viento": "viento",
+
+            "Radiación solar": "luz",
+
+            "Nivel del depósito": "altura",
+        }
+
+        tipo = tipos.get(
+
+            self.sensor_historico,
+
+            self.sensor_historico,
+        )
+
+        sensores = (
+            self._sensores_disponibles_historico()
+        )
+
+        sensor = sensores.get(
+            tipo,
+            {},
+        )
+
+        sensor_id = str(
+            sensor.get("id") or ""
+        )
+
+        if not sensor_id:
+
+            self.error_historico = (
+                "No se ha podido identificar "
+                "el sensor seleccionado."
+            )
+
+            return
+
+        # ==========================================
+        # GENERAR CSV EN MEMORIA
+        # ==========================================
+
+        salida = io.StringIO(newline="")
+
+        escritor = csv.writer(
+
+            salida,
+
+            delimiter=";",
+
+            lineterminator="\r\n",
+
+            quoting=csv.QUOTE_MINIMAL,
+        )
+
+        # Cabecera del documento.
+
+        escritor.writerow([
+
+            "Ubicación",
+
+            "Código del sensor",
+
+            "Sensor",
+
+            "Fecha y hora",
+
+            "Valor",
+
+            "Unidad",
+        ])
+
+        # ==========================================
+        # ESCRIBIR LAS MEDICIONES
+        # ==========================================
+
+        for registro in self.datos_historico:
+
+            valor = registro.get("valor")
+
+            if (
+                not isinstance(valor, (int, float))
+                or not math.isfinite(valor)
+            ):
+
+                continue
+
+            # Coma decimal para Excel en español.
+
+            valor_csv = str(valor).replace(
+                ".",
+                ",",
+            )
+
+            escritor.writerow([
+
+                self._texto_csv_seguro(
+                    self.ubicacion_historico
+                ),
+
+                self._texto_csv_seguro(
+                    sensor_id
+                ),
+
+                self._texto_csv_seguro(
+                    self.sensor_historico
+                ),
+
+                self._texto_csv_seguro(
+                    registro.get("fecha")
+                ),
+
+                valor_csv,
+
+                self._texto_csv_seguro(
+                    self.unidad_historico
+                ),
+            ])
+
+        # ==========================================
+        # CODIFICACION COMPATIBLE CON EXCEL
+        # ==========================================
+
+        contenido = salida.getvalue().encode(
+            "utf-8-sig"
+        )
+
+        salida.close()
+
+        # ==========================================
+        # GENERAR NOMBRE DEL ARCHIVO
+        # ==========================================
+
+        identificador = re.sub(
+
+            r"[^a-zA-Z0-9_-]",
+
+            "_",
+
+            sensor_id,
+        )[:80]
+
+        nombre = (
+
+            f"AGROTECH_"
+
+            f"{identificador}_"
+
+            f"{self.fecha_desde}_"
+
+            f"{self.fecha_hasta}.csv"
+        )
+
+        # ==========================================
+        # DESCARGAR ARCHIVO
+        # ==========================================
+
+        return rx.download(
+
+            data=contenido,
+
+            filename=nombre,
         )

@@ -25,7 +25,7 @@ from pydantic import (
     StrictFloat,
 )
 
-from sqlalchemy import func, text
+from sqlalchemy import func, text, or_
 from sqlalchemy.orm import Session, selectinload
 
 from ..database import get_db
@@ -253,23 +253,41 @@ def validate_sensor_value(
             )
 
 
+
 def check_parcel_access(
     parcel: Optional[Parcel],
     current_user: User,
 ):
 
+    # El administrador tiene acceso completo.
+
     if current_user.role == "admin":
         return
 
-    if (
-        parcel is None
-        or parcel.user_id != current_user.id
-    ):
+    # Comprobar que la parcela existe.
+
+    if parcel is None:
 
         raise HTTPException(
             status_code=403,
             detail="No tienes acceso a esta parcela",
         )
+
+    # Los sensores generales son compartidos.
+
+    if is_system_parcel(parcel):
+        return
+
+    # Las fincas agrícolas siguen siendo privadas.
+
+    if parcel.user_id != current_user.id:
+
+        raise HTTPException(
+            status_code=403,
+            detail="No tienes acceso a esta parcela",
+        )
+
+
 
 
 def get_visible_parcels(
@@ -284,10 +302,33 @@ def get_visible_parcels(
     if current_user.role != "admin":
 
         query = query.filter(
-            Parcel.user_id == current_user.id
+
+            or_(
+
+                # Fincas asignadas al usuario.
+
+                Parcel.user_id == current_user.id,
+
+                # Sensores generales compartidos.
+
+                func.upper(
+                    func.trim(
+                        Parcel.name
+                    )
+                ).in_((
+
+                    "SISTEMA",
+
+                    "EXTERIOR",
+
+                    "EXTERIOR_PARCELAS",
+                )),
+            )
         )
 
-    return query.order_by(Parcel.id).all()
+    return query.order_by(
+        Parcel.id
+    ).all()
 
 
 
@@ -1422,13 +1463,23 @@ def get_alarms(
     # PERMISOS DE ACCESO
     # ==============================================
 
+    
     if current_user.role != "admin":
 
         consulta += """
-            AND p.user_id = :user_id
+            AND (
+                p.user_id = :user_id
+
+                OR UPPER(TRIM(p.name)) IN (
+                    'SISTEMA',
+                    'EXTERIOR',
+                    'EXTERIOR_PARCELAS'
+                )
+            )
         """
 
         parametros["user_id"] = current_user.id
+
 
     # ==============================================
     # FILTRAR POR ESTADO

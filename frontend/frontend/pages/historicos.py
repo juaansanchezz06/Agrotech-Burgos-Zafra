@@ -31,6 +31,47 @@ def campo_filtro(titulo, componente):
 # FILTROS DEL HISTORICO
 # ==================================================
 
+def boton_descargar_csv():
+
+    return rx.button(
+
+        rx.icon(
+            "download",
+            size=20,
+        ),
+
+        "DESCARGAR CSV",
+
+        on_click=(
+            AppState.descargar_historico_csv
+        ),
+
+        disabled=(
+
+            ~AppState.autenticado
+
+            | AppState.cargando_historico
+
+            | ~AppState.historico_consultado
+
+            | (AppState.historico_total == 0)
+        ),
+
+        background=c.AZUL_AGUA,
+
+        color=c.TEXTO_SOBRE_AZUL,
+
+        font_size="17px",
+
+        font_weight="700",
+
+        min_height="46px",
+
+        width="100%",
+
+        cursor="pointer",
+    )
+
 def filtros_historico():
 
     return rx.vstack(
@@ -156,6 +197,20 @@ def filtros_historico():
 
             cursor="pointer",
         ),
+
+        boton_descargar_csv(),
+                
+        rx.text(
+
+            "El archivo CSV contiene las mediciones "
+            "de la consulta realizada, con un máximo "
+            "de 500 registros.",
+
+            color=c.TEXTO_SECUNDARIO,
+
+            font_size="14px",
+        ),
+
 
         background=c.PANEL,
         border=c.BORDE_PANEL,
