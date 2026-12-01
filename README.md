@@ -156,36 +156,44 @@ sequenceDiagram
 | Bomba de agua | 1 | Relé | Suministro principal |
 | Electroválvula | 3 | Relé | Control de riego por parcela |
 
+
+
 ### Software y herramientas
 
 | Componente | Tecnología | Versión |
 |------------|------------|---------|
 | Lenguaje | Python | 3.11+ |
-| Framework web | Reflex | 0.4.0+ |
-| API | FastAPI (integrado en Reflex) | - |
+| Framework web | Reflex | 0.11.0 |
+| API REST | FastAPI | - |
+| Servidor ASGI | Uvicorn | - |
+| ORM | SQLAlchemy | - |
+| Base de datos | PostgreSQL (Aiven) | - |
+| Controlador PostgreSQL | pg8000 | - |
+| Autenticación | JWT / bcrypt | - |
 | Comunicación PLC | python-snap7 | - |
 | Programación PLC | TIA Portal | V20 |
-| Base de datos | PostgreSQL | - |
-| Control de versiones | GitHub | - |
+| Control de versiones | Git / GitHub | - |
 | Licencia | GPL v3 | - |
 
 ---
 
 ## Herramientas de Desarrollo
 
-- **Python 3.11** o superior
-- **pip** (gestor de paquetes de Python)
-- **Git, GitHub**
-- **PostgreSQL** instalado y corriendo
-- **TIA Portal V20** (para modificar el programa del PLC)
-- **PLC Siemens** con módulo Ethernet y protocolo S7 habilitado
+- **Python 3.11** o superior, compatible con las dependencias.
+- **pip** para la gestión de paquetes.
+- **Git y GitHub** para el control de versiones.
+- **Visual Studio Code** como entorno de desarrollo recomendado.
+- **DBeaver** para la administración de PostgreSQL.
+- **TIA Portal V20** para la programación del PLC.
+- **PLC Siemens** con comunicación Ethernet y protocolo S7.
+- Conexión a Internet y navegador web actualizado.
+
+> [!NOTE]
+> No es necesario instalar PostgreSQL localmente, ya que la base de datos se encuentra alojada en Aiven. Tampoco es necesario disponer de un PLC físico para ejecutar el SCADA en modo simulado.
 
 ---
 
 ## Instalación
-
->  [!WARNING]
-> **Sección en construcción** — Puede contener información incompleta o estar pendiente de completar.
 
 ### 1. Clonar el repositorio
 
@@ -194,28 +202,60 @@ git clone https://github.com/juaansanchezz06/Agrotech-Burgos-Zafra.git
 cd Agrotech-Burgos-Zafra
 ```
 
-### 2. Crear entorno virtual
+Si se trabaja con la rama de desarrollo del software:
 
 ```bash
+git switch frontend
+```
+
+### 2. Crear entorno virtual
+
+**Windows (PowerShell):**
+
+```powershell
 python -m venv venv
-source venv/bin/activate      # Linux/Mac
-venv\Scripts\activate         # Windows
+.\venv\Scripts\Activate.ps1
+```
+
+**Linux / macOS:**
+
+```bash
+python3 -m venv venv
+source venv/bin/activate
 ```
 
 ### 3. Instalar dependencias
 
-Dependencias principales:
 ```bash
-pip install python-snap7 psycopg2-binary reflex
+python -m pip install --upgrade pip
+python -m pip install -r requirements.txt
+python -m pip check
 ```
+
+El archivo `requirements.txt` contiene las dependencias necesarias para el frontend, el backend, la conexión con PostgreSQL, la autenticación y el servicio de alarmas.
 
 ### 4. Configurar la base de datos
 
+El proyecto utiliza PostgreSQL alojado en Aiven mediante una conexión segura SSL/TLS.
 
+Para establecer la conexión:
+
+1. Obtener el archivo `.env` autorizado del proyecto.
+2. Guardarlo en la raíz del repositorio.
+3. Obtener el certificado CA de Aiven (`ca.pem`).
+4. Adaptar la ruta del certificado al equipo utilizado.
+5. Comprobar la conexión, opcionalmente mediante DBeaver.
+
+La configuración incluye las credenciales de PostgreSQL, las claves de autenticación y los parámetros de conexión.
+
+> [!IMPORTANT]
+> Los archivos de configuración privada no se incluyen en GitHub. Deben solicitarse a los administradores del proyecto.
+>
+> Si se utiliza una base de datos independiente, será necesario importar previamente el esquema SQL actualizado.
 
 ### 5. Configurar la comunicación con el PLC
 
-Editar el archivo `config.py` con la IP del PLC:
+Ejemplo de parámetros para la comunicación mediante S7:
 
 ```python
 PLC_IP = "192.168.0.4"
@@ -223,35 +263,120 @@ PLC_RACK = 0
 PLC_SLOT = 1
 ```
 
+Estos parámetros deberán adaptarse a la configuración del PLC utilizado.
+
+La integración física con el PLC está pendiente de validación conjunta. Este paso no es necesario para ejecutar el SCADA simulado.
+
 ---
 
-##  Ejecución
->  [!WARNING]
-> **Sección en construcción** — Puede contener información incompleta o estar pendiente de completar.
+## Ejecución
 
 ### Iniciar la aplicación web
 
+Desde la raíz del proyecto, con el entorno virtual activado:
 
-
-##  Estructura del Proyecto
-
->  [!WARNING]
-> **Sección en construcción** — Puede contener información incompleta o estar pendiente de completar.
-
+```bash
+python arrancar_proyecto.py
 ```
-IIRetoAgrotech/
+
+El script inicia automáticamente:
+
+- **FastAPI:** servidor y lógica del backend.
+- **Alarm Worker:** servicio independiente de alarmas.
+- **Reflex:** interfaz gráfica de usuario.
+
+Una vez iniciado el sistema, acceder a:
+
+| Servicio | Dirección |
+|----------|-----------|
+| Aplicación web | http://localhost:3000 |
+| FastAPI | http://127.0.0.1:8000 |
+| Documentación de la API | http://127.0.0.1:8000/docs |
+| Estado de FastAPI | http://127.0.0.1:8000/health |
+
+El backend interno de Reflex utiliza el puerto `8001`.
+
+Para acceder a la aplicación será necesario disponer de un usuario registrado en PostgreSQL.
+
+Para detener todos los servicios, pulsar `Ctrl + C` en la terminal.
+
+> [!NOTE]
+> Coordinar la ejecución del servicio de alarmas cuando varios integrantes del equipo utilicen la misma base de datos.
+
+---
+
+## Estructura del Proyecto
+
+```text
+Agrotech-Burgos-Zafra/
+├── backend/
+│   ├── routers/
+│   │   └── data_router.py
+│   ├── services/
+│   │   ├── scada_service.py
+│   │   ├── alarm_service.py
+│   │   ├── alarm_worker.py
+│   │   └── service_status.py
+│   ├── auth.py
+│   ├── database.py
+│   ├── main.py
+│   ├── models.py
+│   └── schemas.py
+├── frontend/
+│   ├── assets/
+│   │   ├── fonts/
+│   │   └── images/
+│   ├── frontend/
+│   │   ├── components/
+│   │   ├── pages/
+│   │   ├── states/
+│   │   │   └── app_state.py
+│   │   ├── colores.py
+│   │   └── frontend.py
+│   ├── requirements.txt
+│   └── rxconfig.py
+├── docs/
+├── arrancar_proyecto.py
+├── requirements.txt
+├── .gitignore
 ├── README.md
 └── LICENSE
-
 ```
 
-##  Lógica de Automatización
+- **backend/**: API REST, autenticación, conexión con PostgreSQL y lógica del sistema.
+- **frontend/**: interfaz gráfica, componentes y gestión del estado.
+- **services/**: control SCADA, auditoría y gestión de alarmas.
+- **arrancar_proyecto.py**: inicio y cierre centralizado de los servicios.
+- **requirements.txt**: dependencias necesarias para ejecutar el proyecto.
 
-El sistema implementa reglas inteligentes para optimizar el riego:
+---
 
-- **Protección de bomba**: La bomba nunca se activa si el nivel del depósito es menor al 20%
-- **Riego automático**: Si la humedad del suelo baja del 30% y el depósito tiene más del 30%, se activa el riego automáticamente
-- **Alertas**: Notificaciones cuando valores críticos superan umbrales configurables
+## Lógica de Automatización
+
+### Automatización industrial
+
+El sistema contempla las siguientes reglas para optimizar el riego:
+
+- **Protección de bomba:** impedir su activación si el nivel del depósito es inferior al 20 %.
+- **Riego automático:** activar el riego si la humedad del suelo baja del 30 % y el depósito tiene más del 30 %.
+- **Alertas:** detección de valores críticos mediante umbrales configurables.
+
+### Funcionalidades del software
+
+- **Monitorización:** consulta automática de las mediciones de PostgreSQL cada 5 segundos.
+- **SCADA:** representación gráfica del circuito hidráulico, nivel del depósito, válvulas y flujo de agua.
+- **Control:** marcha, paro, modo manual, modo automático y control individual de las válvulas.
+- **Emergencia:** parada del sistema, cierre de válvulas y bloqueo de órdenes hasta realizar el rearme.
+- **Umbrales globales:** configuración conjunta de los límites de temperatura y humedad de las tres fincas, permitiendo límites opcionales.
+- **Alarmas persistentes:** generación, reconocimiento, resolución automática e histórico de alarmas.
+- **Históricos:** consulta de mediciones por sensor y fechas, gráficos, estadísticas y exportación CSV.
+- **Usuarios:** autenticación mediante JWT y permisos diferenciados entre administradores y usuarios normales.
+- **Seguridad:** conexión SSL/TLS, contraseñas almacenadas mediante hash, validación de datos y auditoría de acciones.
+- **Interfaz:** diseño responsive, indicadores gráficos de humedad, animaciones y supervisión del estado de conexión.
+
+> [!IMPORTANT]
+> El control SCADA del software funciona actualmente en modo simulado, almacenando su estado en PostgreSQL. La integración física con el PLC deberá validarse antes de utilizar el sistema sobre una instalación real.
+
 ---
 
 ## Documentación Adicional
