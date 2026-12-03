@@ -1,15 +1,28 @@
-
 import json
+
 import logging
 
 from copy import deepcopy
+
 from contextlib import contextmanager
 
 from sqlalchemy import text
+
 from sqlalchemy.orm import Session
+
 from sqlalchemy.exc import SQLAlchemyError
 
 from fastapi import HTTPException
+
+from .plc_simulator import PLCSimulator
+
+from .plc_command_service import (
+    registrar_orden_simulada,
+)
+
+from .plc_command_processor import (
+    procesar_orden_simulada,
+)
 
 
 logger = logging.getLogger("agrotech.scada")
@@ -281,6 +294,93 @@ def registrar_evento(
     )
 
 
+def procesar_cambios_plc_simulados(
+    db,
+    usuario,
+    anterior,
+    nuevo,
+):
+
+    simulador = PLCSimulator()
+
+    # Reconstruir el estado anterior en memoria.
+    # No se generan ordenes durante esta reconstruccion.
+
+    motor_activo = anterior["valvula_general"]
+
+    simulador.escribir_bool(154, 2, motor_activo)
+    simulador.escribir_bool(154, 3, not motor_activo)
+
+    from .plc_config import OFFSETS_VALVULAS
+
+    for finca_id, offset in OFFSETS_VALVULAS.items():
+
+        abierta = anterior["valvulas_fincas"].get(
+            finca_id, False
+        )
+
+        simulador.escribir_bool(offset, 2, abierta)
+        simulador.escribir_bool(offset, 3, not abierta)
+
+    # Detectar cambios reales en el estado simulado.
+
+    ordenes = []
+
+    for finca_id in OFFSETS_VALVULAS:
+
+        antes = anterior["valvulas_fincas"].get(
+            finca_id, False
+        )
+
+        despues = nuevo["valvulas_fincas"].get(
+            finca_id, False
+        )
+
+        if antes != despues:
+
+            ordenes.append({
+                "parcel_id": finca_id,
+                "valvula_abierta": despues,
+            })
+
+    if anterior["valvula_general"] != nuevo["valvula_general"]:
+
+        ordenes.append({
+            "valvula_general": nuevo["valvula_general"],
+        })
+
+    # Procesar exclusivamente contra el simulador.
+
+    for payload in ordenes:
+
+        orden_id = registrar_orden_simulada(
+            db,
+            payload,
+            usuario,
+        )
+
+        resultado = procesar_orden_simulada(
+            db,
+            orden_id,
+            simulador,
+        )
+
+        if resultado["status"] != "confirmed":
+
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "No se ha podido confirmar "
+                    "la orden PLC simulada."
+                ),
+            )
+
+        logger.info(
+            "PLC simulado: orden %s confirmada",
+            orden_id,
+        )
+
+
 # ==================================================
 # TRANSACCION DE CONTROL SCADA
 # ==================================================
@@ -307,8 +407,17 @@ def transaccion_scada(
 
         yield estado
 
-        # Guardar estado y auditoria conjuntamente.
+        # Procesar y confirmar cambios PLC simulados.
 
+        procesar_cambios_plc_simulados(
+            db,
+            usuario,
+            anterior,
+            estado,
+        )
+
+        # Guardar estado y auditoria conjuntamente.
+        
         guardar_estado(
             db,
             estado,

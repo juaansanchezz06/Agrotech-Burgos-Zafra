@@ -154,3 +154,45 @@ class PLCSimulator:
         return interpretar_db12(
             self.leer_db12()
         )
+
+    def aplicar_orden_simulada(self, payload):
+
+        from .plc_commands import traducir_orden
+
+        orden = traducir_orden(payload)
+
+        offset = orden["byte_offset"]
+
+        if orden["dispositivo"] == "motor":
+
+            activo = payload["valvula_general"]
+
+        else:
+
+            activo = payload["valvula_abierta"]
+
+        # Registrar la orden en la memoria ficticia.
+
+        for bit, valor in orden["bits"].items():
+
+            self.escribir_bool(
+                offset,
+                bit,
+                valor,
+            )
+
+        # Simular la respuesta del dispositivo.
+        # Estos bits nunca se escribiran en el PLC real
+        # desde este metodo.
+
+        self.escribir_bool(offset, 2, activo)
+
+        self.escribir_bool(offset, 3, not activo)
+
+        # Finalizar la orden ficticia.
+
+        self.escribir_bool(offset, 0, False)
+
+        self.escribir_bool(offset, 1, False)
+
+        return self.obtener_estado()
