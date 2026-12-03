@@ -11,10 +11,10 @@ import logging
 import time
 
 from uuid import UUID
+from ..database import engine
+from sqlalchemy.orm import Session
 
 from sqlalchemy import text
-
-from ..database import SessionLocal
 
 from .plc_simulator import PLCSimulator
 
@@ -167,6 +167,7 @@ def procesar_orden(db, orden, simulador):
     return "confirmed"
 
 
+
 def ejecutar_worker(run_id):
 
     simulador = PLCSimulator()
@@ -176,38 +177,150 @@ def ejecutar_worker(run_id):
     logger.info("Worker de pruebas iniciado")
     logger.info("Conexion fisica PLC: NO")
 
-    while time.monotonic() - inicio < TIEMPO_MAXIMO:
+    with engine.connect() as conexion:
 
-        with SessionLocal() as db:
+        try:
 
-            # Bloqueo exclusivo para este conjunto de pruebas.
-            # Se libera al confirmar la transaccion.
-
-            adquirido = db.execute(
+            bloqueo = conexion.execute(
                 text("""
-                    SELECT pg_try_advisory_xact_lock(
-                        hashtextextended(:run_id, 0)
+                    SELECT pg_try_advisory_lock(
+                        hashtextextended(
+                            'plc_test:' || :run_id,
+                            0
+                        )
                     )
                 """),
                 {"run_id": run_id},
             ).scalar_one()
 
-            if not adquirido:
+            conexion.commit()
 
-                db.rollback()
+            if not bloqueo:
 
-            else:
+                logger.warning(
+                    "Ya existe otro Worker "
+                    "para esta ejecucion"
+                )
 
-                orden = recoger_orden(db, run_id)
+                return
 
-                if orden is None:
+            logger.info(
+                "Bloqueo exclusivo adquirido"
+            )
 
-                    db.commit()
+            # ======================================
+            # COMPROBAR EJECUCIONES ANTERIORES
+            # ======================================
 
-                else:
+            with Session(bind=conexion) as db:
 
-                    # Conservar la memoria anterior para
-                    # poder restaurarla si falla la operacion.
+                anterior = db.execute(
+                    text("""
+                        SELECT status
+                        FROM plc_test.runs
+                        WHERE run_id =
+                            CAST(:run_id AS uuid)
+                    """),
+                    {"run_id": run_id},
+                ).scalar_one_or_none()
+
+                if anterior is not None:
+
+                    if anterior == "running":
+
+                        # No reanudar ordenes antiguas.
+
+                        db.execute(
+                            text("""
+                                UPDATE plc_test.commands
+                                SET
+                                    status = 'failed',
+                                    completed_at =
+                                        clock_timestamp(),
+                                    confirmed_state = NULL,
+                                    error_message =
+                                        'Ejecucion interrumpida'
+                                WHERE run_id =
+                                    CAST(:run_id AS uuid)
+                                  AND status IN (
+                                      'pending',
+                                      'processing'
+                                  )
+                            """),
+                            {"run_id": run_id},
+                        )
+
+                        db.execute(
+                            text("""
+                                UPDATE plc_test.runs
+                                SET
+                                    status = 'interrupted',
+                                    completed_at =
+                                        clock_timestamp(),
+                                    last_heartbeat =
+                                        clock_timestamp()
+                                WHERE run_id =
+                                    CAST(:run_id AS uuid)
+                            """),
+                            {"run_id": run_id},
+                        )
+
+                        db.commit()
+
+                        logger.warning(
+                            "Ejecucion anterior interrumpida. "
+                            "Ordenes antiguas descartadas"
+                        )
+
+                    else:
+
+                        logger.info(
+                            "Ejecucion ya finalizada"
+                        )
+
+                    return
+
+                # Registrar nueva ejecucion.
+
+                db.execute(
+                    text("""
+                        INSERT INTO plc_test.runs (
+                            run_id,
+                            status,
+                            memory
+                        )
+                        VALUES (
+                            CAST(:run_id AS uuid),
+                            'running',
+                            :memory
+                        )
+                    """),
+                    {
+                        "run_id": run_id,
+                        "memory": bytes(
+                            simulador.memoria
+                        ),
+                    },
+                )
+
+                db.commit()
+
+            # ======================================
+            # PROCESAMIENTO
+            # ======================================
+
+            while (
+                time.monotonic() - inicio
+                < TIEMPO_MAXIMO
+            ):
+
+                if conexion.invalidated:
+
+                    raise RuntimeError(
+                        "Conexion exclusiva perdida"
+                    )
+
+                with Session(bind=conexion) as db:
 
                     memoria_anterior = bytes(
                         simulador.memoria
@@ -215,16 +328,73 @@ def ejecutar_worker(run_id):
 
                     try:
 
-                        resultado = procesar_orden(
+                        orden = recoger_orden(
                             db,
-                            orden,
-                            simulador,
+                            run_id,
                         )
 
-                        if resultado != "confirmed":
+                        if orden is not None:
 
-                            simulador.memoria[:] = (
-                                memoria_anterior
+                            resultado = procesar_orden(
+                                db,
+                                orden,
+                                simulador,
+                            )
+
+                            if resultado != "confirmed":
+
+                                simulador.memoria[:] = (
+                                    memoria_anterior
+                                )
+
+                        # Actualizar memoria y heartbeat
+                        # en la misma transaccion.
+
+                        db.execute(
+                            text("""
+                                UPDATE plc_test.runs
+                                SET
+                                    memory = :memory,
+                                    last_heartbeat =
+                                        clock_timestamp()
+                                WHERE run_id =
+                                    CAST(:run_id AS uuid)
+                            """),
+                            {
+                                "run_id": run_id,
+                                "memory": bytes(
+                                    simulador.memoria
+                                ),
+                            },
+                        )
+
+                        pendientes = db.execute(
+                            text("""
+                                SELECT COUNT(*)
+                                FROM plc_test.commands
+                                WHERE run_id =
+                                    CAST(:run_id AS uuid)
+                                  AND status IN (
+                                      'pending',
+                                      'processing'
+                                  )
+                            """),
+                            {"run_id": run_id},
+                        ).scalar_one()
+
+                        if pendientes == 0:
+
+                            db.execute(
+                                text("""
+                                    UPDATE plc_test.runs
+                                    SET
+                                        status = 'completed',
+                                        completed_at =
+                                            clock_timestamp()
+                                    WHERE run_id =
+                                        CAST(:run_id AS uuid)
+                                """),
+                                {"run_id": run_id},
                             )
 
                         db.commit()
@@ -239,39 +409,39 @@ def ejecutar_worker(run_id):
 
                         raise
 
-                    logger.info(
-                        "Orden %s: %s",
-                        orden["id"],
-                        resultado,
-                    )
+                    if orden is not None:
 
-                pendientes = db.execute(
-                    text("""
-                        SELECT COUNT(*)
-                        FROM plc_test.commands
-                        WHERE run_id = CAST(:run_id AS uuid)
-                          AND status IN (
-                              'pending', 'processing'
-                          )
-                    """),
-                    {"run_id": run_id},
-                ).scalar_one()
+                        logger.info(
+                            "Orden %s: %s",
+                            orden["id"],
+                            resultado,
+                        )
 
-                db.commit()
+                    if pendientes == 0:
 
-                if pendientes == 0:
+                        logger.info(
+                            "Todas las ordenes procesadas"
+                        )
 
-                    logger.info(
-                        "Todas las ordenes procesadas"
-                    )
+                        return
 
-                    return
+                time.sleep(INTERVALO)
 
-        time.sleep(INTERVALO)
+            raise RuntimeError(
+                "Tiempo maximo de prueba superado"
+            )
 
-    raise RuntimeError(
-        "Tiempo maximo de prueba superado"
-    )
+        finally:
+
+            # Cerrar la conexion fisica de PostgreSQL.
+            # No devolver al pool una sesion bloqueada.
+
+            conexion.invalidate()
+
+            logger.info(
+                "Worker de pruebas detenido"
+            )
+
 
 
 if __name__ == "__main__":
