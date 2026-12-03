@@ -943,9 +943,6 @@ def update_scada_control(
     payload = action.model_dump(
         exclude_none=True
     )
-    payload = action.model_dump(
-        exclude_none=True
-    )
         
     if not payload:
 
@@ -1562,41 +1559,20 @@ def get_alarms(
     # PERMISOS DE ACCESO
     # ==============================================
 
-    
-    
     if current_user.role != "admin":
 
-        control_snapshot = {
+        consulta += """
+            AND (
+                p.user_id = :user_id
+                OR UPPER(TRIM(p.name)) IN (
+                    'SISTEMA',
+                    'EXTERIOR',
+                    'EXTERIOR_PARCELAS'
+                )
+            )
+        """
 
-            "simulado": True,
-
-            "en_marcha": (
-                control_snapshot["en_marcha"]
-            ),
-
-            "modo_automatico": (
-                control_snapshot["modo_automatico"]
-            ),
-
-            "valvula_general": (
-                control_snapshot["valvula_general"]
-            ),
-
-            "emergencia_activa": (
-                control_snapshot["emergencia_activa"]
-            ),
-
-            "valvulas_fincas": {
-
-                pid: value
-
-                for pid, value in
-                control_snapshot["valvulas_fincas"].items()
-
-                if pid in visible_ids
-            },
-        }
-
+        parametros["user_id"] = current_user.id
 
 
     # ==============================================

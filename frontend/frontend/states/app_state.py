@@ -1132,7 +1132,7 @@ class AppState(rx.State):
         if not self._sesion_valida():
             return
 
-                if not self.autenticado or self.rol != "admin":
+        if not self.autenticado or self.rol != "admin":
 
             self.error_control = (
                 "No tienes permisos para controlar el sistema."
@@ -1291,7 +1291,7 @@ class AppState(rx.State):
 
 
 
-        @rx.var
+    @rx.var
     def puede_controlar_fincas(self) -> bool:
 
         return (
@@ -1344,8 +1344,8 @@ class AppState(rx.State):
 
             self.error_control = (
                 "El sistema debe estar en marcha, "
-                "en modo manual y con la válvula "
-                "general abierta."
+                "en modo manual y con el motor "
+                "encendido."
             )
 
             return

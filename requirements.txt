@@ -22,3 +22,4 @@ bcrypt
 
 # Optional: direct PLC communication via S7 (not needed for simulated SCADA)
 # python-snap7
+python-snap7==3.7.0

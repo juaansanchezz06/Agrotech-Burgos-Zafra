@@ -248,9 +248,17 @@ def _general():
         _pipe(AppState.flujo_general_simulado, "ag-general-connection"),
         rx.button(
             rx.vstack(
-                _valve_icon(AppState.valvula_general, "40px"),
+                rx.icon(
+                    "power",
+                    size=40,
+                    color=rx.cond(
+                        AppState.valvula_general,
+                        c.VERDE,
+                        c.TEXTO_SECUNDARIO,
+                    ),
+                ),
                 rx.text(
-                    "Válvula general",
+                    "MOTOR",
                     font_size="14px",
                     font_weight=c.PESO_NEGRITA,
                     white_space="normal",
@@ -259,7 +267,7 @@ def _general():
                 rx.text(
                     rx.cond(
                         AppState.es_admin & AppState.conectado,
-                        rx.cond(AppState.valvula_general, "ABIERTA", "CERRADA"),
+                        rx.cond(AppState.valvula_general, "ENCENDIDO", "APAGADO"),
                         "NO DISPONIBLE",
                     ),
                     color=rx.cond(AppState.valvula_general, c.VERDE, c.TEXTO_SECUNDARIO),
