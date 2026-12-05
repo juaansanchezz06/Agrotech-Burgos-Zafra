@@ -1,6 +1,7 @@
 import os
 import time
 import math
+import asyncio
 import httpx
 import reflex as rx
 from datetime import date, datetime, timedelta
@@ -9,6 +10,17 @@ import csv
 import io
 import re
 from ..services.http_client import get_http_client
+from ..plc_client import (
+    escribir_dato_configuracion,
+    toggle_emergencia_permiso,
+    toggle_hmi_cancelar,
+    toggle_hmi_guardar,
+    toggle_hmi_valores_predeterminados,
+    toggle_motor_encender,
+    toggle_peticion_automatico,
+    toggle_peticion_manual,
+    toggle_valvula_finca_amarilla,
+)
 
 # ==================================================
 # CONFIGURACION DE FASTAPI
@@ -298,6 +310,43 @@ class AppState(rx.State):
     # ==============================================
     # FUNCIONES PRIVADAS
     # ==============================================
+
+    def _valor_a_bool(self, valor) -> bool:
+        if isinstance(valor, bool):
+            return valor
+        if isinstance(valor, (int, float)):
+            return math.isfinite(valor) and valor != 0
+        if isinstance(valor, str):
+            limpio = valor.strip().lower()
+            if limpio in ("true", "1", "abierta", "on", "encendido", "activada"):
+                return True
+            if limpio in ("false", "0", "cerrado", "cerrada", "off", "apagado", "desactivada"):
+                return False
+        return False
+
+    def _extraer_estado_sensor_pg(self, data: dict, sensor_id: str) -> bool | None:
+        for finca in data.get("fincas", []):
+            sensores = finca.get("sensors") or {}
+            if isinstance(sensores, dict):
+                for s_item in sensores.values():
+                    if isinstance(s_item, dict) and str(s_item.get("id") or "") == sensor_id:
+                        return self._valor_a_bool(s_item.get("value"))
+            elif isinstance(sensores, list):
+                for s_item in sensores:
+                    if isinstance(s_item, dict) and str(s_item.get("id") or "") == sensor_id:
+                        return self._valor_a_bool(s_item.get("value"))
+
+        sistema = data.get("sistema") or {}
+        if isinstance(sistema, dict):
+            for s_item in sistema.values():
+                if isinstance(s_item, dict) and str(s_item.get("id") or "") == sensor_id:
+                    return self._valor_a_bool(s_item.get("value"))
+        elif isinstance(sistema, list):
+            for s_item in sistema:
+                if isinstance(s_item, dict) and str(s_item.get("id") or "") == sensor_id:
+                    return self._valor_a_bool(s_item.get("value"))
+
+        return None
 
     def _formatear_valor(self, value) -> str:
 
@@ -656,68 +705,69 @@ class AppState(rx.State):
 
             data = response.json()
 
-            self.fincas = data.get(
-                "fincas",
-                [],
-            )
+            control = data.get("control") or {}
 
-            self.sistema = data.get(
-                "sistema",
-                {},
-            )
-
-            self.alertas = data.get(
-                "alertas",
-                [],
-            )
-
-            control = data.get(
-                "control",
-                {},
-            )
-
-            self.emergencia_activa = bool(
-                control.get(
-                    "emergencia_activa",
-                    False,
-                )
-            )
-
-            self.emergencia_fecha = str(
-                control.get("emergencia_fecha")
-                or ""
-            )
-
-            self.rearme_fecha = str(
-                control.get("rearme_fecha")
-                or ""
-            )
-
-
-            self.simulado = True
-
-            self.en_marcha = bool(
-                control.get("en_marcha", False)
-            )
-
-            self.modo_automatico = bool(
-                control.get("modo_automatico", True)
-            )
-
-            self.valvula_general = bool(
-                control.get("valvula_general", False)
-            )
-
-            self.valvulas_fincas = {
-
-                str(key): bool(value)
-
-                for key, value in control.get(
-                    "valvulas_fincas",
-                    {},
-                ).items()
-
+            mapa_valvulas_pg = {
+                "1": "ESTADO_VALVULA_P1",
+                "2": "ESTADO_VALVULA_P2",
+                "3": "ESTADO_VALVULA_P3",
             }
+            valvulas_pg: dict[str, bool] = {}
+
+            fincas_procesadas = []
+            for finca in data.get("fincas", []):
+                finca_copia = dict(finca)
+                finca_id_str = str(finca_copia.get("id", ""))
+                sensor_valvula_id = mapa_valvulas_pg.get(finca_id_str)
+                estado_pg = (
+                    self._extraer_estado_sensor_pg(data, sensor_valvula_id)
+                    if sensor_valvula_id
+                    else None
+                )
+                if estado_pg is None:
+                    estado_pg = self._valor_a_bool(
+                        finca_copia.get("valvula_abierta", False)
+                    )
+                finca_copia["valvula_abierta"] = estado_pg
+                if finca_id_str:
+                    valvulas_pg[finca_id_str] = estado_pg
+                fincas_procesadas.append(finca_copia)
+
+            for key_finca, sensor_id in mapa_valvulas_pg.items():
+                if key_finca not in valvulas_pg:
+                    st = self._extraer_estado_sensor_pg(data, sensor_id)
+                    valvulas_pg[key_finca] = bool(st) if st is not None else False
+
+            self.fincas = fincas_procesadas
+            self.sistema = data.get("sistema", {})
+            self.alertas = data.get("alertas", [])
+            self.valvulas_fincas = valvulas_pg
+
+            estado_motor_pg = self._extraer_estado_sensor_pg(data, "ESTADO_MOTOR_AGUA")
+            self.en_marcha = (
+                estado_motor_pg
+                if estado_motor_pg is not None
+                else self._valor_a_bool(control.get("en_marcha", False))
+            )
+            self.valvula_general = self.en_marcha
+
+            estado_auto_pg = self._extraer_estado_sensor_pg(data, "ESTADO_SISTEMA_AUTOMATICO")
+            self.modo_automatico = (
+                estado_auto_pg
+                if estado_auto_pg is not None
+                else self._valor_a_bool(control.get("modo_automatico", False))
+            )
+
+            estado_seta_pg = self._extraer_estado_sensor_pg(data, "ESTADO_SETA")
+            self.emergencia_activa = (
+                estado_seta_pg
+                if estado_seta_pg is not None
+                else self._valor_a_bool(control.get("emergencia_activa", False))
+            )
+
+            self.emergencia_fecha = str(control.get("emergencia_fecha") or "")
+            self.rearme_fecha = str(control.get("rearme_fecha") or "")
+            self.simulado = False
 
             self.ultima_actualizacion = time.strftime("%H:%M:%S")
 
@@ -1122,157 +1172,76 @@ class AppState(rx.State):
         )
 
     # ==============================================
-    # CONTROL SCADA SIMULADO
+    # CONTROL PLC DB12 (INVERSION DE BITS AMARILLOS)
     # ==============================================
 
-    async def _enviar_control(self, payload: dict):
+    def _resolver_indice_finca_db12(self, finca_id: int) -> int:
+        finca_num = int(finca_id)
+        if finca_num == 1:
+            return 0  # offset 28.0
+        if finca_num == 2:
+            return 1  # offset 58.0
+        if finca_num == 3:
+            return 2  # offset 88.0
+        if finca_num == 0:
+            return 0
+        raise ValueError(f"Finca no soportada en DB12: {finca_id}")
+
+    async def _invertir_en_plc(self, func, *args):
 
         self.error_control = ""
 
         if not self._sesion_valida():
             return
 
-        if not self.autenticado or self.rol != "admin":
-
-            self.error_control = (
-                "No tienes permisos para controlar el sistema."
-            )
-
-            return
-
-        if not self.conectado:
-
-            self.error_control = (
-                "No hay conexión con el servidor."
-            )
-
-            return
-
         try:
 
-            async with get_http_client() as client:
+            nuevo_estado = await asyncio.to_thread(func, *args)
 
-                response = await client.post(
-
-                    f"{API_URL}/dashboard/control",
-
-                    headers=self._headers(),
-
-                    json=payload,
-                )
-
-            if response.status_code == 401:
-
-                self._limpiar_sesion()
-
-                self.error_login = (
-                    "Tu sesión ha caducado. "
-                    "Vuelve a iniciar sesión."
-                )
-
-                return
-
-            if response.status_code == 403:
-
-                self.error_control = (
-                    "No tienes permisos para esta operación."
-                )
-
-                return
-
-            if response.status_code != 200:
-
-                self.error_control = (
-                    "El servidor ha rechazado la orden."
-                )
-
+            if self.conectado:
                 await self._cargar_dashboard()
-                
-                if self.autenticado:
 
-                    await self._cargar_estado_servicio_alarmas()
+            return nuevo_estado
 
-                return
-
-            # Consultar el estado confirmado por el servidor.
-
-            await self._cargar_dashboard()
-
-            if not self.conectado:
-
-                self.error_control = (
-                    "Orden enviada, pero no se ha podido "
-                    "verificar el estado resultante."
-                )
-
-        except (
-            httpx.HTTPError,
-            ValueError,
-            TypeError,
-        ):
-
-            self.conectado = False
+        except Exception as exc:
 
             self.error_control = (
-                "Error de comunicación. "
-                "No se puede confirmar el resultado de la orden."
+                f"Error comunicando con PLC (DB12): {exc}"
             )
+
+            return None
 
 
     # ==============================================
-    # MARCHA
+    # MARCHA / PARO (OFFSET AMARILLO 152.0)
     # ==============================================
 
     @rx.event
     async def activar_marcha(self):
 
-        await self._enviar_control({
+        await self._invertir_en_plc(toggle_motor_encender)
 
-            "en_marcha": True,
-
-        })
-
-
-    # ==============================================
-    # PARO
-    # ==============================================
 
     @rx.event
     async def activar_paro(self):
 
-        await self._enviar_control({
-
-            "en_marcha": False,
-
-        })
+        await self._invertir_en_plc(toggle_motor_encender)
 
 
     # ==============================================
-    # MODO MANUAL
+    # MODO MANUAL / AUTOMATICO (154.0 / 154.2)
     # ==============================================
 
     @rx.event
     async def activar_manual(self):
 
-        await self._enviar_control({
+        await self._invertir_en_plc(toggle_peticion_manual)
 
-            "modo_automatico": False,
-
-        })
-
-
-    # ==============================================
-    # MODO AUTOMATICO
-    # ==============================================
 
     @rx.event
     async def activar_automatico(self):
 
-        await self._enviar_control({
-
-            "modo_automatico": True,
-
-        })
+        await self._invertir_en_plc(toggle_peticion_automatico)
 
     # ==============================================
     # PERMISOS DE CONTROL DE VALVULAS
@@ -1310,97 +1279,141 @@ class AppState(rx.State):
         abierta: bool,
     ):
 
-        if not self.puede_controlar_general:
-
-            self.error_control = (
-                "El sistema debe estar en marcha "
-                "y en modo manual."
-            )
-
-            return
-
-        await self._enviar_control({
-
-            "valvula_general": abierta,
-
-        })
+        await self._invertir_en_plc(toggle_motor_encender)
 
 
     # ==============================================
-    # CONTROL DE VALVULAS DE FINCAS
+    # CONTROL DE VALVULAS DE FINCAS (28.0 / 58.0 / 88.0)
     # ==============================================
 
     @rx.event
-    async def controlar_valvula_finca(self, finca_id: int, abierta: bool):
+    async def controlar_valvula_finca(
+        self,
+        finca_id: int,
+        abierta: bool | None = None,
+    ):
         await self._controlar_valvula_finca(finca_id, abierta)
 
     async def _controlar_valvula_finca(
         self,
         finca_id: int,
-        abierta: bool,
+        abierta: bool | None = None,
     ):
 
-        if not self.puede_controlar_fincas:
+        try:
 
-            self.error_control = (
-                "El sistema debe estar en marcha, "
-                "en modo manual y con el motor "
-                "encendido."
-            )
+            finca_idx = self._resolver_indice_finca_db12(finca_id)
 
-            return
+        except ValueError as exc:
 
-        ids_permitidos = {
-            finca.get("id")
-            for finca in self.fincas
-        }
-
-        if finca_id not in ids_permitidos:
-
-            self.error_control = (
-                "No tienes acceso a esta finca."
-            )
+            self.error_control = str(exc)
 
             return
 
-        await self._enviar_control({
-
-            "parcel_id": finca_id,
-
-            "valvula_abierta": abierta,
-
-        })
+        await self._invertir_en_plc(
+            toggle_valvula_finca_amarilla,
+            finca_idx,
+        )
 
     # ==============================================
-    # ACTIVACION DE EMERGENCIA SIMULADA
+    # EMERGENCIA Y REARME (OFFSET AMARILLO 156.1)
     # ==============================================
 
     @rx.event
     async def activar_emergencia(self):
 
-        await self._enviar_control({
+        await self._invertir_en_plc(toggle_emergencia_permiso)
 
-            "emergencia": True,
-
-        })
-
-
-    # ==============================================
-    # REARME DEL SISTEMA SIMULADO
-    # ==============================================
 
     @rx.event
     async def rearmar_sistema(self):
 
-        if not self.emergencia_activa:
+        await self._invertir_en_plc(toggle_emergencia_permiso)
+
+
+    # ==============================================
+    # CONTROLES HMI Y CONFIGURACION DB12 (176.x / 178..190)
+    # ==============================================
+
+    @rx.event
+    async def pulsar_hmi_guardar(self):
+
+        await self._invertir_en_plc(toggle_hmi_guardar)
+
+
+    @rx.event
+    async def pulsar_hmi_cancelar(self):
+
+        await self._invertir_en_plc(toggle_hmi_cancelar)
+
+
+    @rx.event
+    async def pulsar_hmi_valores_predeterminados(self):
+
+        await self._invertir_en_plc(toggle_hmi_valores_predeterminados)
+
+
+    @rx.event
+    async def guardar_configuracion_db12(
+        self,
+        nivel_minimo_deposito: int,
+        viento_maximo: int,
+        temperatura_minima: int,
+        humedad_minima_riego: int,
+        luz_maxima: int,
+        horario_hora: int,
+        horario_minuto: int,
+    ):
+
+        self.error_control = ""
+
+        if not self._sesion_valida():
+            return
+
+        if not self.es_admin:
+
+            self.error_control = (
+                "No tienes permisos para modificar la configuración."
+            )
 
             return
 
-        await self._enviar_control({
+        if not self.conectado:
 
-            "rearme": True,
+            self.error_control = (
+                "No hay conexión con el servidor."
+            )
 
-        })
+            return
+
+        valores = {
+            "nivel_minimo_deposito": nivel_minimo_deposito,
+            "viento_maximo": viento_maximo,
+            "temperatura_minima": temperatura_minima,
+            "humedad_minima_riego": humedad_minima_riego,
+            "luz_maxima": luz_maxima,
+            "horario_hora": horario_hora,
+            "horario_minuto": horario_minuto,
+        }
+
+        try:
+
+            for campo, val in valores.items():
+                await asyncio.to_thread(
+                    escribir_dato_configuracion,
+                    campo,
+                    int(val),
+                )
+
+            await asyncio.to_thread(toggle_hmi_guardar)
+
+            await self._cargar_dashboard()
+
+        except Exception as exc:
+
+            self.error_control = (
+                f"Error escribiendo configuración en DB12: {exc}"
+            )
 
     
     # ==============================================
@@ -3696,10 +3709,19 @@ class AppState(rx.State):
             temperatura = sensores.get("temperatura") or {}
             humedad = sensores.get("humedad") or {}
 
+            finca_id_int = int(finca["id"])
+            abierta = bool(
+                self.valvulas_fincas.get(
+                    str(finca_id_int),
+                    finca.get("valvula_abierta", False),
+                )
+            )
+
             resultado.append({
-                "id": int(finca["id"]),
-                "display_name": f"Finca {finca['id']}",
-                "valvula_abierta": bool(finca.get("valvula_abierta", False)),
+                "id": finca_id_int,
+                "display_name": f"Finca {finca_id_int}",
+                "valvula_abierta": abierta,
+                "color_valvula": "#22C55E" if abierta else "#334155",
                 "temperatura_valor": self._formatear_valor(temperatura.get("value")),
                 "temperatura_unit": str(temperatura.get("unit") or "°C"),
                 "humedad_valor": self._formatear_valor(humedad.get("value")),
@@ -3726,8 +3748,6 @@ class AppState(rx.State):
 
     @rx.event
     async def toggle_valvula_finca(self, finca_id: int):
-        # Mantener las reglas vigentes de FastAPI.
-        # Nunca modificar localmente una válvula sin confirmación.
         finca = next(
             (f for f in self.fincas if f.get("id") == finca_id),
             None,
@@ -3744,26 +3764,15 @@ class AppState(rx.State):
 
     @rx.event
     async def toggle_emergencia(self):
-        if not self._sesion_valida() or not self.es_admin:
-            return
-
-        if not self.conectado:
-            self.error_control = "No hay conexión con el servidor."
-            return
-
-        # El rearme no arranca el sistema ni abre válvulas.
-        if self.emergencia_activa:
-            await self._enviar_control({"rearme": True})
-        else:
-            await self._enviar_control({"emergencia": True})
+        await self._invertir_en_plc(toggle_emergencia_permiso)
 
     @rx.event
     async def activar_modo_manual(self):
-        await self._enviar_control({"modo_automatico": False})
+        await self._invertir_en_plc(toggle_peticion_manual)
 
     @rx.event
     async def activar_modo_automatico(self):
-        await self._enviar_control({"modo_automatico": True})
+        await self._invertir_en_plc(toggle_peticion_automatico)
 
     # ==============================================
     # FORMULARIO DE UMBRALES CONJUNTOS
@@ -3794,8 +3803,6 @@ class AppState(rx.State):
             self.mensaje_umbrales_globales = ""
 
     def _cargar_umbrales_globales_desde_dashboard(self):
-        # Si las fincas tienen límites distintos, no presentar
-        # los de la primera finca como si fueran comunes.
         diferencias = False
         for tipo, prefijo in (("temperatura", "temp"), ("humedad", "hum")):
             sensores = [
