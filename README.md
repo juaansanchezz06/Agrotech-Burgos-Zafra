@@ -255,13 +255,7 @@ La configuración incluye las credenciales de PostgreSQL, las claves de autentic
 
 ### 5. Configurar la comunicación con el PLC
 
-Ejemplo de parámetros para la comunicación mediante S7:
-
-```python
-PLC_IP = "192.168.0.4"
-PLC_RACK = 0
-PLC_SLOT = 1
-```
+Modificar el archivo "Enlace con DB.py" para incorporar los datos de conexión correspondientes al proyecto, como la dirección IP, el nombre de usuario, la contraseña, el host y las variables de configuración de la base de datos (DB).
 
 Estos parámetros deberán adaptarse a la configuración del PLC utilizado.
 
@@ -376,19 +370,6 @@ El sistema contempla las siguientes reglas para optimizar el riego:
 
 > [!IMPORTANT]
 > El control SCADA del software funciona actualmente en modo simulado, almacenando su estado en PostgreSQL. La integración física con el PLC deberá validarse antes de utilizar el sistema sobre una instalación real.
-
----
-
-## Documentación Adicional
-
->  [!WARNING]
-> **Sección en construcción** — Puede contener información incompleta o estar pendiente de completar.
-
-
-- [Arquitectura del Sistema](docs/arquitectura.md)
-- [Esquemas eléctricos](docs/esquemas_electricos.md)
-- [Manual de Usuario](docs/manual_usuario.md)
-- [Manual de Técnico](docs/manual_tecnico.md)
 
 ---
 
