@@ -2,10 +2,11 @@
 
 ## Sistema de riego y monitorización
 
-[![Licencia: GPL v3](https://img.shields.io/badge/Licencia-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
-[![Python 3.12](https://img.shields.io/badge/Python-3.12-blue.svg)](https://www.python.org/downloads/)
-[![Reflex 0.11](https://img.shields.io/badge/Reflex-0.11-green.svg)](https://reflex.dev/)
-[![PLC Siemens S7](https://img.shields.io/badge/PLC-Siemens%20S7-009999.svg)](https://www.siemens.com/)
+
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
+[![Reflex](https://img.shields.io/badge/Reflex-0.4.0+-green.svg)](https://reflex.dev/)
+[![PLC Siemens](https://img.shields.io/badge/PLC-Siemens%20S7-009999.svg)](https://new.siemens.com)
 [![II Reto Agrotech 2026](https://img.shields.io/badge/Reto-Agrotech%202026-orange.svg)](https://agrotechstartup.com)
 
 > **Equipo POKER 5** · II Reto Agrotech 2026
