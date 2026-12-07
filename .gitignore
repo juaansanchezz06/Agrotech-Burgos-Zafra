@@ -233,5 +233,15 @@ tmp/
 
 
 # ==================================================
+# INSTRUCCIONES OPCIONALES PARA AGENTES DE IA
+# ==================================================
+
+.agents/
+skills-lock.json
+frontend/AGENTS.md
+frontend/CLAUDE.md
+
+
+# ==================================================
 # FIN DEL ARCHIVO
 # ==================================================
