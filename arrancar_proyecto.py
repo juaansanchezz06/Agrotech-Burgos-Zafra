@@ -1,4 +1,3 @@
-
 import os
 import sys
 import time
@@ -219,20 +218,23 @@ def wait_for_frontend(
     frontend_process,
     backend_process,
     alarm_process,
+    plc_process=None,
 ):
+
+    processes = [
+        (frontend_process, "Reflex"),
+        (backend_process, "FastAPI"),
+        (alarm_process, "Alarm Worker"),
+    ]
+
+    if plc_process is not None:
+        processes.append((plc_process, "PLC Worker"))
 
     wait_for_http(
 
         url=FRONTEND_URL,
 
-        processes=[
-
-            (frontend_process, "Reflex"),
-
-            (backend_process, "FastAPI"),
-
-            (alarm_process, "Alarm Worker"),
-        ],
+        processes=processes,
 
         timeout=FRONTEND_STARTUP_TIMEOUT,
 
@@ -411,6 +413,8 @@ def main():
 
     alarm_process = None
 
+    plc_process = None
+
     exit_code = 0
 
     print("=" * 60)
@@ -529,6 +533,34 @@ def main():
         print("Proceso Alarm Worker iniciado.")
 
         # ------------------------------------------
+        # ARRANCAR ADQUISICION REAL DEL PLC
+        # ------------------------------------------
+
+        print(
+            "\nIniciando PLC Worker real "
+            "192.168.1.1:102..."
+        )
+
+        plc_process = start_process(
+            [
+                PYTHON,
+                "-m",
+                "backend.services.plc_worker",
+                "--real",
+            ],
+            BASE_DIR,
+        )
+
+        time.sleep(2)
+
+        check_process(
+            plc_process,
+            "PLC Worker",
+        )
+
+        print("Proceso PLC Worker iniciado.")
+
+        # ------------------------------------------
         # ARRANCAR REFLEX
         # ------------------------------------------
 
@@ -581,6 +613,8 @@ def main():
             backend_process,
 
             alarm_process,
+
+            plc_process,
         )
 
         # ------------------------------------------
@@ -617,6 +651,10 @@ def main():
 
         print(
             f"Alarm Worker PID: {alarm_process.pid}"
+        )
+
+        print(
+            f"PLC Worker PID:   {plc_process.pid}"
         )
 
         print(
@@ -661,6 +699,13 @@ def main():
                 "Alarm Worker",
             )
 
+            check_process(
+
+                plc_process,
+
+                "PLC Worker",
+            )
+
             time.sleep(
                 SUPERVISION_INTERVAL
             )
@@ -695,6 +740,15 @@ def main():
             alarm_process,
 
             "Alarm Worker",
+        )
+
+        # Detener el PLC Worker.
+
+        stop_process(
+
+            plc_process,
+
+            "PLC Worker",
         )
 
         # Finalmente detener FastAPI.

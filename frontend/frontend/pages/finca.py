@@ -120,7 +120,7 @@ def panel_exterior():
 
             titulo="PT100 · EXTERIOR",
 
-            valor=AppState.temperatura_exterior,
+            valor=AppState.temperatura_exterior_plc,
 
             unidad="°C",
 
@@ -133,7 +133,7 @@ def panel_exterior():
 
             titulo="ANEMÓMETRO",
 
-            valor=AppState.velocidad_viento,
+            valor=AppState.viento_plc,
 
             unidad="m/s",
 
@@ -146,7 +146,7 @@ def panel_exterior():
 
             titulo="RADIACIÓN SOLAR",
 
-            valor=AppState.radiacion_solar,
+            valor=AppState.radiacion_plc,
 
             unidad="W/m²",
 

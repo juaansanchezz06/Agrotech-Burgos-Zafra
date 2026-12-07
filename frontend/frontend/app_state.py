@@ -9,17 +9,21 @@ from urllib.parse import quote
 import csv
 import io
 import re
-from ..services.http_client import get_http_client
-from ..plc_client import (
-    escribir_dato_configuracion,
+from .services.http_client import get_http_client
+from .plc_client import (
+    leer_configuracion_db12,
+    guardar_configuracion_db12 as guardar_configuracion_plc,
     toggle_emergencia_permiso,
     toggle_hmi_cancelar,
     toggle_hmi_guardar,
     toggle_hmi_valores_predeterminados,
-    toggle_motor_encender,
-    toggle_peticion_automatico,
-    toggle_peticion_manual,
-    toggle_valvula_finca_amarilla,
+    enviar_orden_motor,
+    seleccionar_modo_operacion,
+    leer_estados_dashboard_plc,
+    esperar_estado_bit,
+    OFFSETS_ESTADO_VALVULAS,
+    TIMEOUT_CONFIRMACION_ACTUADOR,
+    abrir_valvula_finca_amarilla,
 )
 
 # ==================================================
@@ -54,6 +58,12 @@ class AppState(rx.State):
     _last_request: float = 0.0
 
     _actualizacion_en_curso: bool = False
+
+    _actualizacion_plc_en_curso: bool = False
+
+    motor_estado_pendiente: bool | None = None
+
+    _motor_solicitud_deadline: float = 0.0
 
     _last_monitor_request: float = 0.0
 
@@ -124,9 +134,15 @@ class AppState(rx.State):
 
     emergencia_activa: bool = False
 
+    temperatura_exterior_plc: str = "—"
+    viento_plc: str = "—"
+    radiacion_plc: str = "—"
+
     emergencia_fecha: str = ""
 
     rearme_fecha: str = ""
+
+    modo_manual: bool = False
 
     # ==============================================
     # ALARMAS PERSISTENTES
@@ -387,6 +403,12 @@ class AppState(rx.State):
 
         self._actualizacion_en_curso = False
 
+        self._actualizacion_plc_en_curso = False
+
+        self.motor_estado_pendiente = None
+
+        self._motor_solicitud_deadline = 0.0
+
         self.autenticado = False
 
         self.usuario = ""
@@ -409,6 +431,8 @@ class AppState(rx.State):
 
         self.en_marcha = False
 
+        self.modo_manual = False
+
         self.modo_automatico = True
 
         self.valvula_general = False
@@ -420,6 +444,10 @@ class AppState(rx.State):
         self.finca_seleccionada = 0
 
         self.emergencia_activa = False
+
+        self.temperatura_exterior_plc = "—"
+        self.viento_plc = "—"
+        self.radiacion_plc = "—"
 
         self.emergencia_fecha = ""
 
@@ -707,6 +735,13 @@ class AppState(rx.State):
 
             control = data.get("control") or {}
 
+            try:
+                estados_plc = await asyncio.to_thread(
+                    leer_estados_dashboard_plc
+                )
+            except Exception:
+                estados_plc = None
+
             mapa_valvulas_pg = {
                 "1": "ESTADO_VALVULA_P1",
                 "2": "ESTADO_VALVULA_P2",
@@ -719,23 +754,38 @@ class AppState(rx.State):
                 finca_copia = dict(finca)
                 finca_id_str = str(finca_copia.get("id", ""))
                 sensor_valvula_id = mapa_valvulas_pg.get(finca_id_str)
-                estado_pg = (
-                    self._extraer_estado_sensor_pg(data, sensor_valvula_id)
-                    if sensor_valvula_id
+                estado_plc = (
+                    estados_plc.get("valvulas", {}).get(int(finca_id_str))
+                    if estados_plc is not None and finca_id_str.isdigit()
                     else None
                 )
-                if estado_pg is None:
-                    estado_pg = self._valor_a_bool(
-                        finca_copia.get("valvula_abierta", False)
+                estado_valvula = estado_plc
+                if estado_valvula is None:
+                    estado_valvula = (
+                        self._extraer_estado_sensor_pg(data, sensor_valvula_id)
+                        if sensor_valvula_id
+                        else None
                     )
-                finca_copia["valvula_abierta"] = estado_pg
+                if estado_valvula is None:
+                    # Sin estado confirmado por PLC o PostgreSQL, se muestra cerrada.
+                    estado_valvula = False
+                finca_copia["valvula_abierta"] = estado_valvula
                 if finca_id_str:
-                    valvulas_pg[finca_id_str] = estado_pg
+                    valvulas_pg[finca_id_str] = estado_valvula
                 fincas_procesadas.append(finca_copia)
 
             for key_finca, sensor_id in mapa_valvulas_pg.items():
                 if key_finca not in valvulas_pg:
-                    st = self._extraer_estado_sensor_pg(data, sensor_id)
+                    estado_plc = (
+                        estados_plc.get("valvulas", {}).get(int(key_finca))
+                        if estados_plc is not None
+                        else None
+                    )
+                    st = (
+                        estado_plc
+                        if estado_plc is not None
+                        else self._extraer_estado_sensor_pg(data, sensor_id)
+                    )
                     valvulas_pg[key_finca] = bool(st) if st is not None else False
 
             self.fincas = fincas_procesadas
@@ -744,29 +794,26 @@ class AppState(rx.State):
             self.valvulas_fincas = valvulas_pg
 
             estado_motor_pg = self._extraer_estado_sensor_pg(data, "ESTADO_MOTOR_AGUA")
-            self.en_marcha = (
+            estado_motor_plc = estados_plc.get("motor") if estados_plc is not None else None
+            self.en_marcha = estado_motor_plc if estado_motor_plc is not None else (
                 estado_motor_pg
                 if estado_motor_pg is not None
                 else self._valor_a_bool(control.get("en_marcha", False))
             )
             self.valvula_general = self.en_marcha
 
+            estado_manual_pg = self._extraer_estado_sensor_pg(data, "ESTADO_SISTEMA_MANUAL")
             estado_auto_pg = self._extraer_estado_sensor_pg(data, "ESTADO_SISTEMA_AUTOMATICO")
-            self.modo_automatico = (
-                estado_auto_pg
-                if estado_auto_pg is not None
-                else self._valor_a_bool(control.get("modo_automatico", False))
-            )
-
-            estado_seta_pg = self._extraer_estado_sensor_pg(data, "ESTADO_SETA")
-            self.emergencia_activa = (
-                estado_seta_pg
-                if estado_seta_pg is not None
-                else self._valor_a_bool(control.get("emergencia_activa", False))
-            )
-
-            self.emergencia_fecha = str(control.get("emergencia_fecha") or "")
-            self.rearme_fecha = str(control.get("rearme_fecha") or "")
+            if estados_plc is not None:
+                self.modo_manual = estados_plc["manual"]
+                self.modo_automatico = estados_plc["automatico"]
+            else:
+                self.modo_manual = estado_manual_pg if estado_manual_pg is not None else False
+                self.modo_automatico = (
+                    estado_auto_pg
+                    if estado_auto_pg is not None
+                    else self._valor_a_bool(control.get("modo_automatico", False))
+                )
             self.simulado = False
 
             self.ultima_actualizacion = time.strftime("%H:%M:%S")
@@ -898,6 +945,48 @@ class AppState(rx.State):
             await self._cargar_alarmas_persistentes(
                 forzar_historico=False
             )
+
+
+    @rx.event
+    async def actualizacion_directa_plc(
+        self,
+        _marca_temporal: str,
+    ):
+
+        if not self._sesion_valida():
+            return
+
+        if self._actualizacion_plc_en_curso:
+            return
+
+        self._actualizacion_plc_en_curso = True
+
+        try:
+            estados = await asyncio.to_thread(
+                leer_estados_dashboard_plc
+            )
+            self._aplicar_estados_actuadores_plc(estados)
+            if (
+                self.motor_estado_pendiente is not None
+                and time.monotonic() >= self._motor_solicitud_deadline
+            ):
+                accion = (
+                    "encendido"
+                    if self.motor_estado_pendiente
+                    else "apagado"
+                )
+                self.motor_estado_pendiente = None
+                self._motor_solicitud_deadline = 0.0
+                self.error_control = (
+                    f"El PLC no confirmó el {accion} del motor en "
+                    f"{TIMEOUT_CONFIRMACION_ACTUADOR:g} segundos."
+                )
+        except Exception:
+            # La actualización de mediciones y la lectura del PLC tienen
+            # temporizadores separados; mantener la última lectura si falla.
+            return
+        finally:
+            self._actualizacion_plc_en_curso = False
 
 
 
@@ -1175,6 +1264,66 @@ class AppState(rx.State):
     # CONTROL PLC DB12 (INVERSION DE BITS AMARILLOS)
     # ==============================================
 
+    def _aplicar_estados_actuadores_plc(self, estados: dict):
+
+        valvulas = {
+            str(finca_id): bool(estado)
+            for finca_id, estado in estados["valvulas"].items()
+        }
+        self.valvulas_fincas = valvulas
+        self.fincas = [
+            {
+                **finca,
+                "valvula_abierta": valvulas.get(
+                    str(finca.get("id", "")),
+                    False,
+                ),
+            }
+            for finca in self.fincas
+        ]
+        self.en_marcha = bool(estados["motor"])
+        self.valvula_general = self.en_marcha
+        self.modo_manual = bool(estados["manual"])
+        self.modo_automatico = bool(estados["automatico"])
+        self.emergencia_activa = bool(estados["emergencia_activa"])
+        self.temperatura_exterior_plc = self._formatear_valor(
+            estados.get("temperatura_exterior")
+        )
+        self.viento_plc = self._formatear_valor(estados.get("viento"))
+        self.radiacion_plc = self._formatear_valor(estados.get("radiacion"))
+        if self.motor_estado_pendiente is not None and (
+            self.en_marcha == self.motor_estado_pendiente
+        ):
+            self.motor_estado_pendiente = None
+            self._motor_solicitud_deadline = 0.0
+        self.ultima_actualizacion = time.strftime("%H:%M:%S")
+
+    async def _controlar_motor(self, encender: bool):
+
+        self.error_control = ""
+        if not self._sesion_valida():
+            return
+
+        self.motor_estado_pendiente = bool(encender)
+        self._motor_solicitud_deadline = (
+            time.monotonic() + TIMEOUT_CONFIRMACION_ACTUADOR
+        )
+        try:
+            estados = await asyncio.to_thread(
+                enviar_orden_motor,
+                bool(encender),
+            )
+            self._aplicar_estados_actuadores_plc(estados)
+        except Exception as exc:
+            self.motor_estado_pendiente = None
+            self._motor_solicitud_deadline = 0.0
+            self.error_control = f"Error controlando el motor (DB12): {exc}"
+            try:
+                estados = await asyncio.to_thread(leer_estados_dashboard_plc)
+                self._aplicar_estados_actuadores_plc(estados)
+            except Exception:
+                pass
+
     def _resolver_indice_finca_db12(self, finca_id: int) -> int:
         finca_num = int(finca_id)
         if finca_num == 1:
@@ -1187,7 +1336,13 @@ class AppState(rx.State):
             return 0
         raise ValueError(f"Finca no soportada en DB12: {finca_id}")
 
-    async def _invertir_en_plc(self, func, *args):
+    async def _ejecutar_en_plc(
+        self,
+        func,
+        *args,
+        confirmar_estado: tuple[int, int, bool] | None = None,
+        refrescar_desde_plc: bool = False,
+    ):
 
         self.error_control = ""
 
@@ -1198,7 +1353,21 @@ class AppState(rx.State):
 
             nuevo_estado = await asyncio.to_thread(func, *args)
 
-            if self.conectado:
+            if confirmar_estado is not None:
+                await asyncio.to_thread(
+                    esperar_estado_bit,
+                    *confirmar_estado,
+                )
+                estados = await asyncio.to_thread(
+                    leer_estados_dashboard_plc
+                )
+                self._aplicar_estados_actuadores_plc(estados)
+            elif refrescar_desde_plc:
+                estados = await asyncio.to_thread(
+                    leer_estados_dashboard_plc
+                )
+                self._aplicar_estados_actuadores_plc(estados)
+            elif self.conectado:
                 await self._cargar_dashboard()
 
             return nuevo_estado
@@ -1208,6 +1377,9 @@ class AppState(rx.State):
             self.error_control = (
                 f"Error comunicando con PLC (DB12): {exc}"
             )
+
+            if self.conectado and not refrescar_desde_plc:
+                await self._cargar_dashboard()
 
             return None
 
@@ -1219,29 +1391,51 @@ class AppState(rx.State):
     @rx.event
     async def activar_marcha(self):
 
-        await self._invertir_en_plc(toggle_motor_encender)
+        await self._controlar_motor(True)
 
 
     @rx.event
     async def activar_paro(self):
 
-        await self._invertir_en_plc(toggle_motor_encender)
+        await self._controlar_motor(False)
 
 
     # ==============================================
-    # MODO MANUAL / AUTOMATICO (154.0 / 154.2)
+    # PETICIONES 154.0 / 154.2 Y ESTADOS 154.1 / 154.3
     # ==============================================
+
+    async def _solicitar_modo_plc(self, modo: str):
+
+        self.error_control = ""
+
+        if not self._sesion_valida():
+            return
+
+        try:
+            manual_activo, automatico_activo = await asyncio.to_thread(
+                seleccionar_modo_operacion,
+                modo,
+            )
+            self.modo_manual = manual_activo
+            self.modo_automatico = automatico_activo
+            self.ultima_actualizacion = time.strftime("%H:%M:%S")
+
+        except Exception as exc:
+            nombre_modo = "manual" if modo == "manual" else "automático"
+            self.error_control = (
+                f"No se ha podido confirmar el modo {nombre_modo}: {exc}"
+            )
 
     @rx.event
     async def activar_manual(self):
 
-        await self._invertir_en_plc(toggle_peticion_manual)
+        await self._solicitar_modo_plc("manual")
 
 
     @rx.event
     async def activar_automatico(self):
 
-        await self._invertir_en_plc(toggle_peticion_automatico)
+        await self._solicitar_modo_plc("automatico")
 
     # ==============================================
     # PERMISOS DE CONTROL DE VALVULAS
@@ -1253,8 +1447,7 @@ class AppState(rx.State):
         return (
             self.es_admin
             and self.conectado
-            and self.en_marcha
-            and not self.modo_automatico
+            and self.modo_manual
             and not self.emergencia_activa
         )
 
@@ -1265,10 +1458,8 @@ class AppState(rx.State):
 
         return (
             self.puede_controlar_general
-            and self.valvula_general
+            and self.motor_estado_pendiente is None
         )
-
-
     # ==============================================
     # CONTROL DE VALVULA GENERAL
     # ==============================================
@@ -1279,7 +1470,7 @@ class AppState(rx.State):
         abierta: bool,
     ):
 
-        await self._invertir_en_plc(toggle_motor_encender)
+        await self._controlar_motor(bool(abierta))
 
 
     # ==============================================
@@ -1301,18 +1492,17 @@ class AppState(rx.State):
     ):
 
         try:
-
             finca_idx = self._resolver_indice_finca_db12(finca_id)
-
         except ValueError as exc:
-
             self.error_control = str(exc)
-
             return
 
-        await self._invertir_en_plc(
-            toggle_valvula_finca_amarilla,
+        # El botón dispara Orden_Abrir; el estado se confirma en el bit Abierta.
+        byte_estado, bit_estado = OFFSETS_ESTADO_VALVULAS[finca_idx]
+        await self._ejecutar_en_plc(
+            abrir_valvula_finca_amarilla,
             finca_idx,
+            confirmar_estado=(byte_estado, bit_estado, True),
         )
 
     # ==============================================
@@ -1322,13 +1512,19 @@ class AppState(rx.State):
     @rx.event
     async def activar_emergencia(self):
 
-        await self._invertir_en_plc(toggle_emergencia_permiso)
+        await self._ejecutar_en_plc(
+            toggle_emergencia_permiso,
+            refrescar_desde_plc=True,
+        )
 
 
     @rx.event
     async def rearmar_sistema(self):
 
-        await self._invertir_en_plc(toggle_emergencia_permiso)
+        await self._ejecutar_en_plc(
+            toggle_emergencia_permiso,
+            refrescar_desde_plc=True,
+        )
 
 
     # ==============================================
@@ -1338,82 +1534,93 @@ class AppState(rx.State):
     @rx.event
     async def pulsar_hmi_guardar(self):
 
-        await self._invertir_en_plc(toggle_hmi_guardar)
+        await self._ejecutar_en_plc(toggle_hmi_guardar)
 
 
     @rx.event
     async def pulsar_hmi_cancelar(self):
 
-        await self._invertir_en_plc(toggle_hmi_cancelar)
+        await self._ejecutar_en_plc(toggle_hmi_cancelar)
 
 
     @rx.event
     async def pulsar_hmi_valores_predeterminados(self):
 
-        await self._invertir_en_plc(toggle_hmi_valores_predeterminados)
+        await self._ejecutar_en_plc(toggle_hmi_valores_predeterminados)
 
 
     @rx.event
-    async def guardar_configuracion_db12(
-        self,
-        nivel_minimo_deposito: int,
-        viento_maximo: int,
-        temperatura_minima: int,
-        humedad_minima_riego: int,
-        luz_maxima: int,
-        horario_hora: int,
-        horario_minuto: int,
-    ):
-
-        self.error_control = ""
-
-        if not self._sesion_valida():
+    async def guardar_configuracion_db12(self):
+        if not self._sesion_valida() or not self.es_admin:
+            return
+        if not self.configuracion_umbrales_modificada:
+            return
+        if self.guardando_configuracion_plc:
             return
 
-        if not self.es_admin:
-
-            self.error_control = (
-                "No tienes permisos para modificar la configuración."
-            )
-
-            return
-
-        if not self.conectado:
-
-            self.error_control = (
-                "No hay conexión con el servidor."
-            )
-
-            return
-
-        valores = {
-            "nivel_minimo_deposito": nivel_minimo_deposito,
-            "viento_maximo": viento_maximo,
-            "temperatura_minima": temperatura_minima,
-            "humedad_minima_riego": humedad_minima_riego,
-            "luz_maxima": luz_maxima,
-            "horario_hora": horario_hora,
-            "horario_minuto": horario_minuto,
-        }
+        self.mensaje_configuracion_plc = ""
+        self.error_configuracion_plc = ""
 
         try:
+            limites = {
+                "nivel_minimo_deposito": (
+                    self._convertir_umbral(self.editor_nivel_deposito),
+                    0,
+                    100,
+                ),
+                "humedad_minima_riego": (
+                    self._convertir_umbral(self.editor_humedad_minima),
+                    0,
+                    100,
+                ),
+                "viento_maximo": (
+                    self._convertir_umbral(self.editor_viento_maximo),
+                    0,
+                    30,
+                ),
+                "luz_maxima": (
+                    self._convertir_umbral(self.editor_luz_maxima),
+                    0,
+                    1800,
+                ),
+                "temperatura_minima": (
+                    self._convertir_umbral(self.editor_temperatura_minima),
+                    0,
+                    100,
+                ),
+            }
+            valores = {}
+            for campo, (valor, minimo, maximo) in limites.items():
+                if valor is None or not minimo <= valor <= maximo:
+                    raise ValueError(
+                        f"{campo.replace('_', ' ').capitalize()} debe estar "
+                        f"entre {minimo} y {maximo}."
+                    )
+                valores[campo] = float(valor)
 
-            for campo, val in valores.items():
-                await asyncio.to_thread(
-                    escribir_dato_configuracion,
-                    campo,
-                    int(val),
-                )
+            try:
+                hora = int(self.editor_hora_arranque)
+                minuto = int(self.editor_minuto_arranque)
+            except (TypeError, ValueError):
+                raise ValueError("La hora debe usar valores enteros.") from None
 
-            await asyncio.to_thread(toggle_hmi_guardar)
+            if not 0 <= hora <= 23:
+                raise ValueError("La hora debe estar entre 00 y 23.")
+            if not 0 <= minuto <= 59:
+                raise ValueError("El minuto debe estar entre 00 y 59.")
+            valores["horario_hora"] = hora
+            valores["horario_minuto"] = minuto
 
-            await self._cargar_dashboard()
-
-        except Exception as exc:
-
-            self.error_control = (
-                f"Error escribiendo configuración en DB12: {exc}"
+            self.guardando_configuracion_plc = True
+            await asyncio.to_thread(guardar_configuracion_plc, valores)
+            self._aplicar_configuracion_plc(valores)
+            self.mensaje_configuracion_plc = (
+                "Configuración guardada en el PLC."
             )
+        except Exception as exc:
+            self.error_configuracion_plc = str(exc)
+        finally:
+            self.guardando_configuracion_plc = False
 
     
     # ==============================================
@@ -2132,7 +2339,7 @@ class AppState(rx.State):
     # ==============================================
 
     @rx.event
-    def ir_umbrales(self):
+    async def ir_umbrales(self):
 
         if not self._sesion_valida():
             return
@@ -2146,7 +2353,15 @@ class AppState(rx.State):
 
         self.error_umbrales_globales = ""
 
-        self._cargar_umbrales_globales_desde_dashboard()
+        self.error_configuracion_plc = ""
+        self.mensaje_configuracion_plc = ""
+        try:
+            valores = await asyncio.to_thread(leer_configuracion_db12)
+            self._aplicar_configuracion_plc(valores)
+        except Exception as exc:
+            self.error_configuracion_plc = (
+                f"No se pudo leer la configuración del PLC: {exc}"
+            )
 
     # ==============================================
     # CAMBIAR UBICACION Y SENSOR
@@ -3467,9 +3682,26 @@ class AppState(rx.State):
 
     def _texto_csv_seguro(self, valor):
 
+
+
+
+
         texto = str(
+
             valor if valor is not None else ""
         )
+
+
+
+
+
+
+
+
+
+
+
+
 
         # Evitar que Excel interprete textos
         # procedentes de la base de datos
@@ -3700,6 +3932,145 @@ class AppState(rx.State):
     error_umbrales_globales: str = ""
     cargando_umbrales_globales: bool = False
 
+    # Valores de diseño editables en la pantalla de umbrales.
+    # Se mantienen solo en el estado de la interfaz hasta definir offsets.
+    editor_nivel_deposito: str = "00,0"
+    editor_humedad_minima: str = "00,0"
+    editor_viento_maximo: str = "00,0"
+    editor_luz_maxima: str = "0000"
+    editor_temperatura_minima: str = "00,0"
+    editor_hora_arranque: str = "00"
+    editor_minuto_arranque: str = "00"
+    editor_nivel_deposito_original: str = "00,0"
+    editor_humedad_minima_original: str = "00,0"
+    editor_viento_maximo_original: str = "00,0"
+    editor_luz_maxima_original: str = "0000"
+    editor_temperatura_minima_original: str = "00,0"
+    editor_hora_arranque_original: str = "00"
+    editor_minuto_arranque_original: str = "00"
+    guardando_configuracion_plc: bool = False
+    mensaje_configuracion_plc: str = ""
+    error_configuracion_plc: str = ""
+
+    @rx.var
+    def configuracion_umbrales_modificada(self) -> bool:
+        return (
+            self.editor_nivel_deposito != self.editor_nivel_deposito_original
+            or self.editor_humedad_minima != self.editor_humedad_minima_original
+            or self.editor_viento_maximo != self.editor_viento_maximo_original
+            or self.editor_luz_maxima != self.editor_luz_maxima_original
+            or self.editor_temperatura_minima != self.editor_temperatura_minima_original
+            or self.editor_hora_arranque != self.editor_hora_arranque_original
+            or self.editor_minuto_arranque != self.editor_minuto_arranque_original
+        )
+
+    def _aplicar_configuracion_plc(self, valores: dict):
+        campos = {
+            "nivel_deposito": ("nivel_minimo_deposito", True),
+            "humedad_minima": ("humedad_minima_riego", True),
+            "viento_maximo": ("viento_maximo", True),
+            "luz_maxima": ("luz_maxima", False),
+            "temperatura_minima": ("temperatura_minima", True),
+            "hora_arranque": ("horario_hora", None),
+            "minuto_arranque": ("horario_minuto", None),
+        }
+        for campo, (clave, decimal) in campos.items():
+            valor = valores[clave]
+            texto = (
+                f"{float(valor):04.1f}".replace(".", ",")
+                if decimal is True
+                else f"{int(round(valor)):04d}"
+                if decimal is False
+                else f"{int(valor):02d}"
+            )
+            setattr(self, f"editor_{campo}", texto)
+            setattr(self, f"editor_{campo}_original", texto)
+
+    @rx.event
+    def set_editor_nivel_deposito(self, value: str):
+        self.editor_nivel_deposito = value
+        self.error_configuracion_plc = ""
+        self.mensaje_configuracion_plc = ""
+
+    @rx.event
+    def set_editor_humedad_minima(self, value: str):
+        self.editor_humedad_minima = value
+        self.error_configuracion_plc = ""
+        self.mensaje_configuracion_plc = ""
+
+    @rx.event
+    def set_editor_viento_maximo(self, value: str):
+        self.editor_viento_maximo = value
+        self.error_configuracion_plc = ""
+        self.mensaje_configuracion_plc = ""
+
+    @rx.event
+    def set_editor_luz_maxima(self, value: str):
+        self.editor_luz_maxima = value
+        self.error_configuracion_plc = ""
+        self.mensaje_configuracion_plc = ""
+
+    @rx.event
+    def set_editor_temperatura_minima(self, value: str):
+        self.editor_temperatura_minima = value
+        self.error_configuracion_plc = ""
+        self.mensaje_configuracion_plc = ""
+
+    @rx.event
+    def set_editor_hora_arranque(self, value: str):
+        self.editor_hora_arranque = value
+        self.error_configuracion_plc = ""
+        self.mensaje_configuracion_plc = ""
+
+    @rx.event
+    def set_editor_minuto_arranque(self, value: str):
+        self.editor_minuto_arranque = value
+        self.error_configuracion_plc = ""
+        self.mensaje_configuracion_plc = ""
+
+    @rx.event
+    def ajustar_valor_umbral_demo(self, campo: str, direccion: int):
+        valores = {
+            "deposito": ("editor_nivel_deposito", 0.1, 0, 100, 1),
+            "humedad": ("editor_humedad_minima", 0.1, 0, 100, 1),
+            "viento": ("editor_viento_maximo", 0.1, 0, 30, 1),
+            "luz": ("editor_luz_maxima", 1, 0, 1800, 0),
+            "temperatura": ("editor_temperatura_minima", 0.1, 0, 100, 1),
+        }
+
+        if campo in ("hora", "minuto"):
+            atributo = (
+                "editor_hora_arranque"
+                if campo == "hora"
+                else "editor_minuto_arranque"
+            )
+            limite = 24 if campo == "hora" else 60
+            try:
+                actual = int(getattr(self, atributo))
+            except (TypeError, ValueError):
+                actual = 0
+            setattr(self, atributo, f"{(actual + direccion) % limite:02d}")
+            return
+
+        configuracion = valores.get(campo)
+        if configuracion is None:
+            return
+
+        atributo, paso, minimo, maximo, decimales = configuracion
+        try:
+            actual = float(getattr(self, atributo).replace(",", "."))
+        except (TypeError, ValueError):
+            actual = 0.0
+
+        nuevo = min(maximo, max(minimo, actual + direccion * paso))
+        if decimales:
+            texto = f"{nuevo:04.1f}".replace(".", ",")
+        else:
+            texto = f"{int(round(nuevo)):04d}"
+        setattr(self, atributo, texto)
+        self.error_configuracion_plc = ""
+        self.mensaje_configuracion_plc = ""
+
     @rx.var
     def fincas_principales(self) -> list[dict]:
         resultado = []
@@ -3757,22 +4128,19 @@ class AppState(rx.State):
             self.error_control = "No tienes acceso a esta finca."
             return
 
-        await self._controlar_valvula_finca(
-            finca_id,
-            not bool(finca.get("valvula_abierta", False)),
-        )
+        await self._controlar_valvula_finca(finca_id)
 
     @rx.event
     async def toggle_emergencia(self):
-        await self._invertir_en_plc(toggle_emergencia_permiso)
+        await self._ejecutar_en_plc(toggle_emergencia_permiso)
 
     @rx.event
     async def activar_modo_manual(self):
-        await self._invertir_en_plc(toggle_peticion_manual)
+        await self._solicitar_modo_plc("manual")
 
     @rx.event
     async def activar_modo_automatico(self):
-        await self._invertir_en_plc(toggle_peticion_automatico)
+        await self._solicitar_modo_plc("automatico")
 
     # ==============================================
     # FORMULARIO DE UMBRALES CONJUNTOS

@@ -1,4 +1,3 @@
-
 import reflex as rx
 
 from .. import colores as c
@@ -27,7 +26,6 @@ def indicador_control(
             ~AppState.es_admin
             | ~AppState.conectado
             | AppState.emergencia_activa
-            | activo
         ),
 
         font_weight="700",
@@ -106,7 +104,11 @@ def boton_emergencia():
                 | AppState.emergencia_activa
             ),
 
-            background="transparent",
+            background=rx.cond(
+                AppState.emergencia_activa,
+                c.ROJO,
+                c.TARJETA_INTERIOR,
+            ),
             border="none",
             padding="0",
             height="auto",
@@ -251,24 +253,8 @@ def controles():
                 rx.flex(
 
                     indicador_control(
-                        "MARCHA",
-                        AppState.en_marcha,
-                        c.VERDE,
-                        c.TEXTO_SOBRE_VERDE,
-                        AppState.activar_marcha,
-                    ),
-
-                    indicador_control(
-                        "PARO",
-                        ~AppState.en_marcha,
-                        c.ROJO,
-                        c.TEXTO_SOBRE_ROJO,
-                        AppState.activar_paro,
-                    ),
-
-                    indicador_control(
                         "MANUAL",
-                        ~AppState.modo_automatico,
+                        AppState.modo_manual,
                         c.AZUL_CLARO,
                         c.TEXTO_SOBRE_AZUL,
                         AppState.activar_manual,

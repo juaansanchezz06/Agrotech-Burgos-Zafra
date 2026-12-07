@@ -36,14 +36,19 @@ def boton_valvula(
     abierta,
     habilitado,
     evento,
+    solo_abrir: bool = False,
 ):
 
     return rx.button(
 
         rx.cond(
-            abierta,
-            "CERRAR",
+            solo_abrir,
             "ABRIR",
+            rx.cond(
+                abierta,
+                "CERRAR",
+                "ABRIR",
+            ),
         ),
 
         on_click=evento,
@@ -51,15 +56,23 @@ def boton_valvula(
         disabled=~habilitado,
 
         background=rx.cond(
-            abierta,
-            c.ROJO,
+            solo_abrir,
             c.VERDE,
+            rx.cond(
+                abierta,
+                c.ROJO,
+                c.VERDE,
+            ),
         ),
 
         color=rx.cond(
-            abierta,
-            c.TEXTO_SOBRE_ROJO,
+            solo_abrir,
             c.TEXTO_SOBRE_VERDE,
+            rx.cond(
+                abierta,
+                c.TEXTO_SOBRE_ROJO,
+                c.TEXTO_SOBRE_VERDE,
+            ),
         ),
 
         font_weight="700",
@@ -287,9 +300,8 @@ def ramal_finca(finca):
                     AppState.controlar_valvula_finca(
 
                         finca["id"].to(int),
-
-                        ~estado_valvula,
                     ),
+                    solo_abrir=True,
                 ),
 
                 rx.fragment(),
@@ -359,28 +371,9 @@ def estado_control_valvulas():
                     "Modo consulta: sin permisos de control.",
 
                     rx.cond(
-
-                        ~AppState.en_marcha,
-
-                        "Sistema parado. Pulsa MARCHA.",
-
-                        rx.cond(
-
-                            AppState.modo_automatico,
-
-                            "Activa el modo MANUAL "
-                            "para controlar las válvulas.",
-
-                            rx.cond(
-
-                                ~AppState.valvula_general,
-
-                                "Abre la válvula general "
-                                "para habilitar las fincas.",
-
-                                "Control manual de válvulas habilitado.",
-                            ),
-                        ),
+                        AppState.modo_manual,
+                        "Control manual de válvulas y motor habilitado.",
+                        "Activa el modo MANUAL para controlar.",
                     ),
                 ),
             ),

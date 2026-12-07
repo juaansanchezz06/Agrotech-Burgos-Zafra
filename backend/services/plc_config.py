@@ -20,16 +20,25 @@ load_dotenv(PROJECT_ROOT / ".env")
 # ==================================================
 
 PLC_ENABLED = os.getenv(
-    "PLC_ENABLED", "false"
+    "PLC_ENABLED", "true"
 ).lower() == "true"
 
 PLC_WRITE_ENABLED = os.getenv(
-    "PLC_WRITE_ENABLED", "false"
+    "PLC_WRITE_ENABLED", "true"
 ).lower() == "true"
 
-PLC_IP = os.getenv("PLC_IP", "192.168.0.1")
-PLC_RACK = int(os.getenv("PLC_RACK", "0"))
-PLC_SLOT = int(os.getenv("PLC_SLOT", "1"))
+PLC_IP = os.getenv(
+    "PLC_IP",
+    os.getenv("AGROTECH_PLC_IP", "192.168.1.1"),
+)
+PLC_RACK = int(os.getenv(
+    "PLC_RACK",
+    os.getenv("AGROTECH_PLC_RACK", "0"),
+))
+PLC_SLOT = int(os.getenv(
+    "PLC_SLOT",
+    os.getenv("AGROTECH_PLC_SLOT", "1"),
+))
 
 PLC_PORT = 102
 PLC_DB_NUMBER = 12
@@ -133,7 +142,7 @@ SENSORES_DB12 = {
         "tipo": "real",
     },
     "SENSOR_HUMEDADP3": {
-        "actual": 74,
+        "actual": 44,
         "minimo": 78,
         "maximo": 82,
         "alarma": (86, 0),
@@ -187,16 +196,11 @@ OFFSETS_DEPOSITO = {
 # ESTADOS DE LA INSTALACION
 # ==================================================
 
-OFFSET_ESTADO = 156
+OFFSET_ESTADO = 154
 
 BITS_ESTADO = {
-    "manual": 0,
-    "automatico": 1,
-    "solicitando_riego": 2,
-    "fin_riego": 3,
-    "detenido": 4,
-    "secuencia_apagado": 5,
-    "riego_aplazado": 6,
+    "manual": 1,
+    "automatico": 3,
 }
 
 

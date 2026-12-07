@@ -1,10 +1,13 @@
 
 import os
+import logging
 from pathlib import Path
 
 from fastapi import FastAPI, Response
+from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from dotenv import load_dotenv
+from sqlalchemy.exc import DBAPIError, InterfaceError, OperationalError
 
 from .routers import auth_router, data_router
 
@@ -62,6 +65,30 @@ app = FastAPI(
     redoc_url=None if IS_PRODUCTION else "/redoc",
     openapi_url=None if IS_PRODUCTION else "/openapi.json",
 )
+
+logger = logging.getLogger("agrotech.api")
+
+
+@app.exception_handler(DBAPIError)
+async def handle_database_error(request, exc: DBAPIError):
+    if not (
+        exc.connection_invalidated
+        or isinstance(exc, (InterfaceError, OperationalError))
+    ):
+        raise exc
+
+    logger.warning(
+        "Base de datos temporalmente inaccesible durante %s %s",
+        request.method,
+        request.url.path,
+    )
+    return JSONResponse(
+        status_code=503,
+        content={
+            "detail": "Base de datos temporalmente inaccesible. Inténtalo de nuevo."
+        },
+        headers={"Retry-After": "5"},
+    )
 
 
 # ==================================================

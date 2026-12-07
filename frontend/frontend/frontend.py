@@ -66,9 +66,23 @@ def temporizador_sensores():
 
         format="HH:mm:ss.SSS",
 
-        interval=5000,
+        interval=30000,
 
         on_change=AppState.actualizacion_automatica.temporal,
+
+        display="none",
+    )
+
+
+def temporizador_estados_plc():
+
+    return rx.moment(
+
+        format="HH:mm:ss.SSS",
+
+        interval=500,
+
+        on_change=AppState.actualizacion_directa_plc.temporal,
 
         display="none",
     )
@@ -140,7 +154,9 @@ def dashboard():
 
     return rx.vstack(
 
-        # ACTUALIZACION AUTOMATICA CADA 5 SEGUNDOS
+        # Estados directos del PLC cada 0,5 s; mediciones cada 30 s.
+
+        temporizador_estados_plc(),
 
         temporizador_sensores(),
 

@@ -76,16 +76,11 @@ ESTILOS = """
         90deg, #1d9bc7 0px, #1d9bc7 12px, #7dd3fc 12px, #7dd3fc 19px
     );
     background-size: 38px 100%;
-    animation: ag-flow-motion .8s linear infinite;
 }
 .ag-trunk-flow {
     background: repeating-linear-gradient(
         0deg, #1d9bc7 0px, #1d9bc7 12px, #7dd3fc 12px, #7dd3fc 19px
     );
-}
-@keyframes ag-flow-motion {
-    from { background-position: 0 0; }
-    to { background-position: 38px 0; }
 }
 .ag-control-grid {
     display: grid;
@@ -94,7 +89,7 @@ ESTILOS = """
 }
 .ag-sensor-grid {
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 8px;
 }
 @media (max-width: 1050px) {
@@ -109,13 +104,6 @@ ESTILOS = """
     .ag-branch-row { padding: 4px 0; }
     .ag-control-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .ag-emergency { grid-column: 1 / -1; }
-}
-@media (max-width: 330px) {
-    .ag-sensor-grid { grid-template-columns: minmax(0, 1fr); }
-    .ag-control-grid { grid-template-columns: minmax(0, 1fr); }
-}
-@media (prefers-reduced-motion: reduce) {
-    .ag-flow { animation: none; }
 }
 </style>
 """
@@ -349,7 +337,7 @@ def _valvula_finca(finca):
                 min_width="0",
             ),
             on_click=lambda: AppState.toggle_valvula_finca(finca_id),
-            disabled=~AppState.puede_controlar_general,
+            disabled=~AppState.puede_controlar_fincas,
             flex="1 1 0%",
             width="auto",
             max_width="100%",
@@ -362,7 +350,7 @@ def _valvula_finca(finca):
             background=rx.cond(abierta, c.VERDE_OSCURO, c.TARJETA_INTERIOR),
             border=rx.cond(abierta, f"1px solid {c.VERDE}", c.BORDE_BOTON_NORMAL),
             border_radius="12px",
-            cursor=rx.cond(AppState.puede_controlar_general, "pointer", "default"),
+            cursor=rx.cond(AppState.puede_controlar_fincas, "pointer", "default"),
             transition="background 0.2s ease, border-color 0.2s ease",
             _disabled={"opacity": "1"},
         ),
@@ -517,8 +505,9 @@ def _detalles():
         rx.box(height="12px"),
         _heading("VIENTO Y RADIACIÓN"),
         rx.box(
-            _sensor("Anemómetro", AppState.velocidad_viento, "m/s"),
-            _sensor("Radiación", AppState.radiacion_solar, "W/m²"),
+            _sensor("Temp. exterior", AppState.temperatura_exterior_plc, "°C"),
+            _sensor("Anemómetro", AppState.viento_plc, "m/s"),
+            _sensor("Radiación", AppState.radiacion_plc, "W/m²"),
             class_name="ag-sensor-grid",
         ),
     )
@@ -530,7 +519,7 @@ def _boton_control(texto, evento, activo, color, texto_activo, bloqueado):
         on_click=evento,
         disabled=bloqueado,
         background=rx.cond(activo, color, c.TARJETA_INTERIOR),
-        color=rx.cond(activo, texto_activo, c.TEXTO_PRINCIPAL),
+        color=rx.cond(activo, texto_activo, c.TEXTO_SECUNDARIO),
         border=c.BORDE_BOTON_NORMAL,
         border_radius=c.RADIO_BOTON,
         font_weight=c.PESO_NEGRITA,
@@ -556,8 +545,8 @@ def _controles():
                 rx.cond(AppState.emergencia_activa, "REARME", "EMERGENCIA"),
                 on_click=AppState.toggle_emergencia,
                 disabled=sin_permiso,
-                background=rx.cond(AppState.emergencia_activa, c.AMBAR, c.ROJO),
-                color=c.TEXTO_SOBRE_ROJO,
+                background=rx.cond(AppState.emergencia_activa, c.ROJO, c.TARJETA_INTERIOR),
+                color=rx.cond(AppState.emergencia_activa, c.TEXTO_SOBRE_ROJO, c.TEXTO_SECUNDARIO),
                 font_size="18px",
                 font_weight=c.PESO_NEGRITA,
                 width="100%",
@@ -569,11 +558,7 @@ def _controles():
                 border_radius=c.RADIO_BOTON,
                 class_name="ag-emergency",
             ),
-            _boton_control("MARCHA", AppState.activar_marcha, AppState.en_marcha,
-                           c.VERDE, c.TEXTO_SOBRE_VERDE, bloqueado),
-            _boton_control("PARO", AppState.activar_paro, ~AppState.en_marcha,
-                           c.ROJO, c.TEXTO_SOBRE_ROJO, sin_permiso),
-            _boton_control("MANUAL", AppState.activar_manual, ~AppState.modo_automatico,
+            _boton_control("MANUAL", AppState.activar_manual, AppState.modo_manual,
                            c.AZUL_CLARO, c.TEXTO_SOBRE_AZUL, bloqueado),
             _boton_control("AUTOMÁTICO", AppState.activar_automatico, AppState.modo_automatico,
                            c.AMBAR, c.TEXTO_SOBRE_AMBAR, bloqueado),
@@ -624,7 +609,7 @@ def _cabecera():
                 border=c.BORDE_BOTON_NORMAL,
             ),
             rx.box(
-                rx.moment(format="HH:mm:ss", interval=1000),
+                AppState.hora_actual,
                 color=c.TEXTO_PRINCIPAL,
                 font_size="17px",
                 font_weight=c.PESO_NEGRITA,

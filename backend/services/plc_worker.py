@@ -34,7 +34,8 @@ PLC_LOCK_ID = 72605002
 
 PLC_PERSIST_ENABLED = (
     os.getenv(
-        "PLC_PERSIST_ENABLED", "false"
+        "PLC_PERSIST_ENABLED",
+        os.getenv("AGROTECH_PLC_PERSIST_ENABLED", "true"),
     ).lower() == "true"
 )
 
@@ -83,9 +84,11 @@ def configurar_senales():
 # PREPARAR MEDICIONES
 # ==================================================
 
-def preparar_mediciones(estado, fecha):
+def preparar_mediciones(estado, fecha, ids_registrados=None):
 
     registros = []
+
+    ids_registrados = set(ids_registrados or ())
 
     for sensor_id in SENSORES_DB12:
 
@@ -105,6 +108,28 @@ def preparar_mediciones(estado, fecha):
                 "%Y-%m-%d %H:%M:%S"
             ),
             "value": float(valor),
+        })
+
+    estados = {
+        "ESTADO_MOTOR_AGUA": estado["motor"]["encendido"],
+        "ESTADO_SISTEMA_AUTOMATICO": estado["estado"]["automatico"],
+        "ESTADO_SISTEMA_MANUAL": estado["estado"]["manual"],
+        "ESTADO_SETA": estado["emergencias"]["seta_emergencia"],
+        "ESTADO_VALVULA_P1": estado["valvulas"][1]["abierta"],
+        "ESTADO_VALVULA_P2": estado["valvulas"][2]["abierta"],
+        "ESTADO_VALVULA_P3": estado["valvulas"][3]["abierta"],
+    }
+
+    timestamp = fecha.strftime("%Y-%m-%d %H:%M:%S")
+
+    for sensor_id, valor in estados.items():
+        if sensor_id not in ids_registrados:
+            continue
+
+        registros.append({
+            "sensor_id": sensor_id,
+            "timestamp": timestamp,
+            "value": 1.0 if bool(valor) else 0.0,
         })
 
     return registros
@@ -360,6 +385,11 @@ def ejecutar_real():
 
                     validar_sensores(db)
 
+                    ids_registrados = {
+                        registro["id"]
+                        for registro in consultar_sensores(db)
+                    }
+
                     servicio = db.execute(
                         text("""
                             SELECT service_name
@@ -414,6 +444,7 @@ def ejecutar_real():
                         registros = preparar_mediciones(
                             estado,
                             fecha,
+                            ids_registrados,
                         )
 
                     except Exception:
@@ -564,8 +595,21 @@ def main():
         comprobar_base_datos()
 
     elif args.real:
+        from sqlalchemy.exc import SQLAlchemyError
 
-        ejecutar_real()
+        while not detener_servicio.is_set():
+            try:
+                ejecutar_real()
+                break
+            except SQLAlchemyError:
+                if detener_servicio.is_set():
+                    break
+
+                logger.exception(
+                    "Error temporal de PostgreSQL en PLC Worker; "
+                    "se reintentará en 5 segundos"
+                )
+                detener_servicio.wait(5)
 
 
 if __name__ == "__main__":
