@@ -12,9 +12,9 @@
 
 ## Descripción
 
-Agrotech es un sistema web para monitorizar sensores agrícolas, consultar históricos y alarmas, y gestionar el riego de tres fincas. El proyecto combina una interfaz en **Python + Reflex**, una API **FastAPI**, persistencia en **PostgreSQL** y comunicación con un PLC Siemens mediante **S7** y `python-snap7`.
+Este proyecto es una solución integral de monitorización y control automatizado para explotaciones agrícolas. El sistema integra sensores distribuidos en múltiples parcelas, monitoreados y controlados mediante un **PLC industrial Siemens**, con una aplicación web adaptable que permite visualizar datos en tiempo real y controlar actuadores de riego. La configuración de umbrales se realiza desde la aplicación o desde el HMI.
 
-El repositorio contiene tanto servicios de simulación SCADA como integración con PLC. El arrancador actual ejecuta el worker de adquisición PLC en modo real, y la interfaz incluye operaciones que se comunican directamente con el PLC. Por tanto, la descripción de SCADA exclusivamente simulado que aparece en algunas secciones antiguas del proyecto ya no representa todo el comportamiento del código.
+Para ejecutar el proyecto se necesita un PLC Siemens real o un simulador de PLC compatible, como **PLCSIM Advanced**, configurado para comunicarse con la aplicación.
 
 El proyecto forma parte del **II Reto Agrotech 2026** y reúne software, documentación eléctrica, programación PLC y manuales de sensores y operación.
 
@@ -25,7 +25,7 @@ El proyecto forma parte del **II Reto Agrotech 2026** y reúne software, documen
 - Históricos de mediciones, gráficos, estadísticas y exportación CSV.
 - Alarmas persistentes con reconocimiento e histórico.
 - Autenticación mediante JWT y permisos diferenciados en la API.
-- Configuración de umbrales en PostgreSQL y acceso a parámetros del DB12.
+- Configuración de umbrales desde la aplicación web o desde el HMI.
 - Controles de motor, modos, válvulas y emergencia a través de la interfaz.
 - Worker PLC que persiste lecturas en PostgreSQL.
 
@@ -35,13 +35,11 @@ El proyecto forma parte del **II Reto Agrotech 2026** y reúne software, documen
 |---|---|---|
 | Interfaz web | `frontend/frontend/` | Aplicación Reflex, páginas, componentes y estado de sesión. |
 | Cliente PLC de la interfaz | `frontend/frontend/plc_client.py` | Lecturas y operaciones S7 sobre el DB12. |
-| API | `backend/` | FastAPI, autenticación, datos, umbrales, alarmas y SCADA. |
+| API | `backend/` | FastAPI, autenticación, datos, umbrales, alarmas y control de riego. |
 | Worker de alarmas | `backend/services/alarm_worker.py` | Evalúa sensores y sincroniza alarmas. |
 | Worker PLC | `backend/services/plc_worker.py` | Lee el PLC y persiste mediciones en PostgreSQL. |
-| Base de datos | PostgreSQL | Usuarios, parcelas, sensores, lecturas, alarmas y estado SCADA. |
+| Base de datos | PostgreSQL | Usuarios, parcelas, sensores, lecturas, alarmas y estado del sistema. |
 | Arrancador | `arrancar_proyecto.py` | Inicia y supervisa FastAPI, workers y Reflex. |
-
-El backend de SCADA también conserva un estado simulado en PostgreSQL. La adquisición del PLC y el control directo desde la interfaz son rutas separadas dentro de la implementación actual.
 
 ## Requisitos
 
@@ -51,7 +49,7 @@ La guía de ejecución incluida en el repositorio está orientada a **Windows 10
 - Python **3.12**.
 - Node.js **22.22.0 o posterior** y npm, necesarios para Reflex.
 - Acceso a PostgreSQL con el esquema y los datos iniciales preparados.
-- Acceso de red al PLC Siemens, con IP, rack, slot y DB12 configurados.
+- Acceso a un PLC Siemens real o a un simulador compatible, con comunicación S7, IP, rack, slot y DB12 configurados.
 
 La aplicación requiere credenciales de PostgreSQL, una clave privada JWT y un certificado CA válido para la conexión SSL. No se incluyen credenciales de base de datos en el repositorio.
 
@@ -118,8 +116,6 @@ Configura los valores reales de:
 
 La plantilla también contiene `PLC_WRITE_ENABLED`. El cliente S7 de la interfaz realiza operaciones de escritura y no consulta esa variable como bloqueo; no la uses como mecanismo para impedir órdenes al PLC.
 
-No publiques ni compartas el archivo `.env`.
-
 ### 5. Preparar PostgreSQL y el PLC
 
 Antes de arrancar:
@@ -138,7 +134,15 @@ Desde la raíz `Agrotech-Burgos-Zafra`, con el entorno virtual activado:
 python arrancar_proyecto.py
 ```
 
-El arrancador inicia FastAPI, el worker de alarmas, el worker PLC con `--real` y Reflex. Cuando aparezca el mensaje de que los servicios están disponibles, abre:
+El arrancador inicia FastAPI, el worker de alarmas, el worker PLC con `--real` y Reflex. El worker PLC lee el PLC y persiste las mediciones en PostgreSQL. Cuando aparezca el mensaje de que los servicios están disponibles, abre:
+
+Como alternativa independiente, puedes iniciar el envío de datos con `scripts/Mandar_Datos.py` desde la raíz del proyecto:
+
+```bat
+python scripts\Mandar_Datos.py
+```
+
+Antes de ejecutarlo, configura dentro del propio archivo la IP del PLC y las credenciales de PostgreSQL; este script no lee esos valores de `.env`. Usa un solo lector de datos para evitar duplicar mediciones con el worker PLC que inicia el arrancador.
 
 - Aplicación: <http://127.0.0.1:3000>
 - API: <http://127.0.0.1:8000>
@@ -167,11 +171,11 @@ Agrotech-Burgos-Zafra/
 ├── backend/                  # API, modelos, autenticación y servicios
 ├── certs/                    # Certificado CA de PostgreSQL
 ├── DOCUMENTOS/               # Memoria, planos, PLC y manuales
-│   ├── DOCUMENTO N1/
-│   ├── DOCUMENTO N2/
-│   ├── DOCUMENTO N3/
-│   ├── DOCUMENTO N4/
-│   ├── DOCUMENTO N5/
+│   ├── DOCUMENTO N1/        # Memoria y anexos
+│   ├── DOCUMENTO N2/        # Pliego de condiciones
+│   ├── DOCUMENTO N3/        # Planos y manuales
+│   ├── DOCUMENTO N4/        # Programación del PLC
+│   ├── DOCUMENTO N5/        # Programación web
 │   └── OTROS/
 ├── frontend/                 # Aplicación Reflex y recursos web
 ├── scripts/                  # Utilidades auxiliares independientes
