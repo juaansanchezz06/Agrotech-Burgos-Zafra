@@ -1,0 +1,179 @@
+GUIA DE INSTALACION Y EJECUCION
+AGROTECH - BURGOS-ZAFRA
+Windows · CMD · PLC real
+============================================================
+
+Esta guía explica cómo instalar el proyecto por primera vez en un
+ordenador Windows, descargarlo desde GitHub, configurarlo y ejecutarlo.
+La aplicación se conecta a un PLC Siemens real y a PostgreSQL.
+
+ANTES DE EMPEZAR
+----------------
+Necesitarás:
+- Windows 10/11 con conexión a Internet.
+- Acceso a GitHub.
+- Acceso a la base PostgreSQL del proyecto (URL y credenciales) o crear una propia.
+- La IP, el rack y el slot del PLC, y acceso de red al PLC.
+- El certificado SSL de PostgreSQL si el proveedor lo requiere.
+- Un usuario registrado en la base de datos para iniciar sesión.
+
+Los datos privados de conexión no se publican en GitHub. Pídelos al
+responsable del proyecto o utiliza los tuyos propios.
+
+1. INSTALAR GIT, PYTHON Y NODE.JS
+--------------------------------
+Abre el Símbolo del sistema (CMD) y ejecuta estos comandos, uno por uno:
+
+    winget install -e --id Git.Git
+    winget install -e --id Python.Python.3.12
+    winget install -e --id OpenJS.NodeJS.22
+
+Cuando terminen las instalaciones, cierra CMD y vuelve a abrirlo.
+Comprueba que se instalaron correctamente:
+
+    git --version
+    py -3.12 --version
+    node --version
+    npm --version
+
+Se requiere Python 3.12 y Node.js 22.22.0 o posterior. Si Windows no
+reconoce alguno de estos comandos, revisa la instalación y vuelve a
+abrir CMD.
+
+2. DESCARGAR EL PROYECTO DESDE GITHUB
+------------------------------------
+Elige una carpeta donde guardar el proyecto. Por ejemplo, Documentos:
+
+    cd /d "%USERPROFILE%\Documents"
+    git clone https://github.com/juaansanchezz06/Agrotech-Burgos-Zafra.git
+    cd Agrotech-Burgos-Zafra
+
+El comando git clone descarga la rama predeterminada del repositorio.
+Los archivos de la aplicación que se vayan a instalar deben estar
+subidos a esa rama.
+
+Los siguientes comandos se ejecutan desde la carpeta del proyecto,
+Agrotech-Burgos-Zafra. Si cierras CMD, abre otra ventana y vuelve a esa
+carpeta antes de continuar.
+
+3. CREAR Y ACTIVAR EL ENTORNO DE PYTHON
+--------------------------------------
+Desde la carpeta del proyecto:
+
+    py -3.12 -m venv venv
+    venv\Scripts\activate.bat
+
+CMD mostrará `(venv)` al principio de la línea. Mantén este entorno
+activado mientras instalas las dependencias y ejecutas la aplicación.
+
+4. INSTALAR LAS DEPENDENCIAS
+---------------------------
+Con el entorno virtual activado, ejecuta:
+
+    python -m pip install --upgrade pip
+    python -m pip install -r requirements.txt
+    python -m pip check
+
+5. CONFIGURAR LAS CONEXIONES
+----------------------------
+Crea el archivo local de configuración a partir de la plantilla:
+
+    copy .env.example .env
+    notepad .env
+
+En `.env`, sustituye los valores de ejemplo por los datos reales que te
+facilite el responsable del sistema:
+
+- `DATABASE_URL`: URL, usuario, contraseña, host, puerto y nombre de la
+  base de datos PostgreSQL.
+- `DB_SSL_ROOT_CERT`: ruta del certificado CA. La plantilla usa
+  `certs/ca.pem`; confirma que el certificado corresponda al proveedor
+  de PostgreSQL.
+- `SECRET_KEY`: clave privada propia de al menos 32 caracteres.
+- `PLC_IP`: dirección IP del PLC en la red local.
+- `PLC_RACK` y `PLC_SLOT`: valores del equipo Siemens.
+- `AGROTECH_PLC_IP`, `AGROTECH_PLC_RACK` y `AGROTECH_PLC_SLOT`: usa los
+  mismos valores del PLC indicados arriba.
+- `AGROTECH_PLC_DB`: bloque de datos usado por el proyecto (DB12).
+
+Para trabajar con el PLC real y guardar lecturas en PostgreSQL, deja:
+
+    PLC_ENABLED=true
+    PLC_WRITE_ENABLED=true
+    PLC_PERSIST_ENABLED=true
+
+Guarda y cierra el archivo. No compartas `.env`, ya que contiene
+credenciales. El certificado `certs/ca.pem` está incluido en el
+repositorio; si PostgreSQL utiliza otro certificado, reemplázalo según
+las indicaciones del proveedor y actualiza `DB_SSL_ROOT_CERT`.
+
+6. COMPROBAR POSTGRESQL Y EL PLC
+-------------------------------
+Antes de arrancar la app, confirma que:
+- PostgreSQL acepta conexiones desde este ordenador.
+- La base tiene el esquema y los datos iniciales del proyecto. El
+  arrancador no crea automáticamente la base, las tablas ni los
+  usuarios.
+- El PLC está encendido y accesible por la red desde este ordenador.
+- La IP, el rack, el slot y el DB12 coinciden con la configuración del
+  PLC.
+
+Si usas una base de datos nueva, solicita al responsable el procedimiento
+vigente para importar el esquema y preparar los datos iniciales.
+
+7. ARRANCAR LA APLICACION
+------------------------
+Desde la carpeta del proyecto y con `(venv)` activo, ejecuta:
+
+    python arrancar_proyecto.py
+
+El arrancador inicia los servicios del backend, alarmas, lectura y
+persistencia del PLC, y la interfaz Reflex. Espera a que indique que la
+aplicación está disponible y abre en el navegador:
+
+    http://127.0.0.1:3000
+
+La API está en `http://127.0.0.1:8000` y su documentación en
+`http://127.0.0.1:8000/docs`.
+
+Para detener los servicios, pulsa Ctrl+C en la misma ventana de CMD.
+Para salir del entorno virtual después de detener la app:
+
+    deactivate
+
+8. SIGUIENTES VECES QUE SE EJECUTE
+---------------------------------
+No hace falta volver a instalar Git, Python, Node.js ni las dependencias.
+Abre CMD, entra en la carpeta donde descargaste el proyecto y ejecuta:
+
+    cd /d "%USERPROFILE%\Documents\Agrotech-Burgos-Zafra"
+    venv\Scripts\activate.bat
+    python arrancar_proyecto.py
+
+Para descargar cambios que se publiquen en la rama predeterminada,
+detén primero la aplicación y ejecuta desde la carpeta del proyecto:
+
+    git pull
+
+Si cambió `requirements.txt`, vuelve a instalar las dependencias:
+
+    python -m pip install -r requirements.txt
+
+PROBLEMAS HABITUALES
+--------------------
+- Error de conexión a PostgreSQL: revisa `DATABASE_URL`, el certificado,
+  el acceso de red y que el esquema esté preparado.
+- Error de conexión al PLC: revisa IP, cableado/red, rack, slot, DB12 y
+  que el puerto S7 102 esté permitido entre el ordenador y el PLC.
+- Puerto 3000, 8000 u 8001 ocupado: detén la otra instancia antes de
+  volver a arrancar el proyecto.
+- No se reconoce `python`, `py`, `git` o `node`: vuelve a abrir CMD y
+  comprueba que la instalación haya añadido el programa al PATH.
+- No aparece `(venv)`: activa el entorno desde la carpeta del proyecto
+  con `venv\Scripts\activate.bat`.
+
+IMPORTANTE
+----------
+La interfaz puede enviar órdenes que actúan sobre equipos reales.
+Antes de usar los controles, confirma que la configuración apunta al PLC
+correcto y que el sistema está en condiciones seguras de operación.
