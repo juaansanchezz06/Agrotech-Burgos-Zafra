@@ -91,6 +91,12 @@ OFFSET_EMERGENCIA_ACTIVA = (156, 0)         # Estado de emergencia -> 156.0
 OFFSET_TEMPERATURA_EXTERIOR = 138           # REAL de temperatura exterior -> 138.0
 OFFSET_ANEMOMETRO_DB12 = 96                 # REAL escalado -> 96.0
 OFFSET_RADIACION_DB12 = 110                 # REAL escalado -> 110.0
+OFFSET_NIVEL_DEPOSITO = 90                  # REAL del nivel del depósito -> 90.0
+OFFSETS_SENSORES_FINCAS = {
+    1: {"humedad": 14, "temperatura": 0},
+    2: {"humedad": 44, "temperatura": 30},
+    3: {"humedad": 74, "temperatura": 60},
+}
 
 OFFSETS_ESTADO_VALVULAS = {
     0: (28, 2),  # Finca 1: Abierta -> 28.2
@@ -267,39 +273,44 @@ def _leer_estados_dashboard_con_cliente(cliente) -> dict:
     _, bit_automatico = OFFSET_MODO_AUTOMATICO
     byte_emergencia, bit_emergencia = OFFSET_EMERGENCIA_ACTIVA
 
+    offsets_mediciones = [
+        OFFSET_NIVEL_DEPOSITO,
+        OFFSET_TEMPERATURA_EXTERIOR,
+        OFFSET_ANEMOMETRO_DB12,
+        OFFSET_RADIACION_DB12,
+        *(
+            offset
+            for sensores in OFFSETS_SENSORES_FINCAS.values()
+            for offset in sensores.values()
+        ),
+    ]
     bytes_estado = [
         byte_offset
         for byte_offset, _ in OFFSETS_ESTADO_VALVULAS.values()
-    ] + [byte_motor, byte_estado, byte_emergencia]
+    ] + [byte_motor, byte_estado, byte_emergencia, *offsets_mediciones]
     byte_inicio = min(bytes_estado)
-    byte_fin = max(bytes_estado)
+    byte_fin = max(max(bytes_estado), OFFSET_NIVEL_DEPOSITO + 3)
     data = cliente.read_area(
         AREA_DB,
         DB_NUMBER,
         byte_inicio,
         byte_fin - byte_inicio + 1,
     )
-    temperatura_exterior = struct.unpack_from(
-        ">f",
-        data,
-        OFFSET_TEMPERATURA_EXTERIOR - byte_inicio,
-    )[0]
-    if not math.isfinite(temperatura_exterior):
-        temperatura_exterior = None
-    viento = struct.unpack_from(
-        ">f",
-        data,
-        OFFSET_ANEMOMETRO_DB12 - byte_inicio,
-    )[0]
-    if not math.isfinite(viento):
-        viento = None
-    radiacion = struct.unpack_from(
-        ">f",
-        data,
-        OFFSET_RADIACION_DB12 - byte_inicio,
-    )[0]
-    if not math.isfinite(radiacion):
-        radiacion = None
+    def leer_real(offset: int) -> float | None:
+        valor = struct.unpack_from(">f", data, offset - byte_inicio)[0]
+        return float(valor) if math.isfinite(valor) else None
+
+    fincas = {
+        str(finca_id): {
+            nombre: leer_real(offset)
+            for nombre, offset in offsets.items()
+        }
+        for finca_id, offsets in OFFSETS_SENSORES_FINCAS.items()
+    }
+    nivel_deposito = leer_real(OFFSET_NIVEL_DEPOSITO)
+    temperatura_exterior = leer_real(OFFSET_TEMPERATURA_EXTERIOR)
+    viento = leer_real(OFFSET_ANEMOMETRO_DB12)
+    radiacion = leer_real(OFFSET_RADIACION_DB12)
 
     estados_valvulas = {}
     for finca_idx, (byte_offset, bit_offset) in OFFSETS_ESTADO_VALVULAS.items():
@@ -322,6 +333,8 @@ def _leer_estados_dashboard_con_cliente(cliente) -> dict:
         "temperatura_exterior": temperatura_exterior,
         "viento": viento,
         "radiacion": radiacion,
+        "nivel_deposito": nivel_deposito,
+        "fincas": fincas,
     }
 
 

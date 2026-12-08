@@ -137,6 +137,8 @@ class AppState(rx.State):
     temperatura_exterior_plc: str = "—"
     viento_plc: str = "—"
     radiacion_plc: str = "—"
+    lecturas_fincas_plc: dict[str, dict[str, float | None]] = {}
+    nivel_deposito_plc: float | None = None
 
     emergencia_fecha: str = ""
 
@@ -240,28 +242,14 @@ class AppState(rx.State):
 
     @rx.var
     def humedad_actual(self) -> str:
-
-        return self._formatear_valor(
-
-            self.finca_actual
-            .get("sensors", {})
-            .get("humedad", {})
-            .get("value")
-
-        )
+        return self._formatear_valor(self._sensor_humedad().get("value"))
 
 
     @rx.var
     def temperatura_actual(self) -> str:
-
-        return self._formatear_valor(
-
-            self.finca_actual
-            .get("sensors", {})
-            .get("temperatura", {})
-            .get("value")
-
-        )
+        finca_id = str(self.finca_actual.get("id", ""))
+        valor = self.lecturas_fincas_plc.get(finca_id, {}).get("temperatura")
+        return self._formatear_valor(valor)
 
 
     @rx.var
@@ -302,14 +290,7 @@ class AppState(rx.State):
 
     @rx.var
     def nivel_deposito(self) -> str:
-
-        return self._formatear_valor(
-
-            self.sistema
-            .get("altura", {})
-            .get("value")
-
-        )
+        return self._formatear_valor(self.nivel_deposito_plc)
 
 
     @rx.var
@@ -448,6 +429,8 @@ class AppState(rx.State):
         self.temperatura_exterior_plc = "—"
         self.viento_plc = "—"
         self.radiacion_plc = "—"
+        self.lecturas_fincas_plc = {}
+        self.nivel_deposito_plc = None
 
         self.emergencia_fecha = ""
 
@@ -1033,12 +1016,14 @@ class AppState(rx.State):
     # ==============================================
 
     def _sensor_humedad(self) -> dict:
-
-        return (
+        sensor = (
             self.finca_actual
             .get("sensors", {})
             .get("humedad", {})
         )
+        finca_id = str(self.finca_actual.get("id", ""))
+        valor = self.lecturas_fincas_plc.get(finca_id, {}).get("humedad")
+        return {**sensor, "value": valor}
 
 
     @rx.var
@@ -1209,12 +1194,7 @@ class AppState(rx.State):
 
     @rx.var
     def deposito_tiene_datos(self) -> bool:
-
-        value = (
-            self.sistema
-            .get("altura", {})
-            .get("value")
-        )
+        value = self.nivel_deposito_plc
 
         return (
             isinstance(value, (int, float))
@@ -1230,24 +1210,14 @@ class AppState(rx.State):
 
             return "0%"
 
-        value = (
-            self.sistema
-            .get("altura", {})
-            .get("value")
-        )
+        value = self.nivel_deposito_plc
 
         return f"{value}%"
 
 
     @rx.var
     def deposito_ultima_medicion(self) -> str:
-
-        return str(
-            self.sistema
-            .get("altura", {})
-            .get("last_update")
-            or "Sin mediciones"
-        )
+        return self.ultima_actualizacion or "Sin mediciones"
 
 
     @rx.var
@@ -1291,6 +1261,8 @@ class AppState(rx.State):
         )
         self.viento_plc = self._formatear_valor(estados.get("viento"))
         self.radiacion_plc = self._formatear_valor(estados.get("radiacion"))
+        self.lecturas_fincas_plc = estados.get("fincas", {})
+        self.nivel_deposito_plc = estados.get("nivel_deposito")
         if self.motor_estado_pendiente is not None and (
             self.en_marcha == self.motor_estado_pendiente
         ):
