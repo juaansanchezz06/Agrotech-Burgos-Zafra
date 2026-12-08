@@ -142,7 +142,7 @@ SENSORES_DB12 = {
         "tipo": "real",
     },
     "SENSOR_HUMEDADP3": {
-        "actual": 44,
+        "actual": 74,
         "minimo": 78,
         "maximo": 82,
         "alarma": (86, 0),
